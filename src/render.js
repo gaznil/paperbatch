@@ -6,10 +6,19 @@ const artworkCache = new Map();
 const previewRevision = new WeakMap();
 
 function textFor(field, record) {
+  if (field.kind === 'image') return '';
   const value = !field.fixed && Object.prototype.hasOwnProperty.call(record, field.id)
     ? record[field.id]
     : undefined;
   return String(value ?? field.defaultValue ?? '').trim().replace(/\s+/g, ' ');
+}
+
+function imageSrcFor(field, record) {
+  if (field.kind !== 'image') return '';
+  const value = !field.fixed && Object.prototype.hasOwnProperty.call(record, field.id)
+    ? record[field.id]
+    : undefined;
+  return String(value ?? field.defaultValue ?? '').trim();
 }
 
 function typography(field, size) {
@@ -20,6 +29,9 @@ function typography(field, size) {
 }
 
 export function fieldBounds(field) {
+  if (field.kind === 'image') {
+    return { left: field.x, top: field.y, width: field.width, height: field.height ?? 120 };
+  }
   return { left: field.x, top: field.y - field.size * 0.65, width: field.width, height: field.size * 1.3 };
 }
 
@@ -31,6 +43,13 @@ function fits(context, template, field, value) {
 
 export function inspectRecords(template, records, canFit) {
   return records.flatMap((record, row) => template.fields.flatMap((field) => {
+    if (field.kind === 'image') {
+      const src = imageSrcFor(field, record);
+      if (!src && field.required && !field.fixed) {
+        return [{ row, type: 'required', message: `${field.label} is required.` }];
+      }
+      return [];
+    }
     const value = textFor(field, record);
     if (!value && field.required && !field.fixed) {
       return [{ row, type: 'required', message: `${field.label} is required.` }];
@@ -45,7 +64,7 @@ export function inspectRecords(template, records, canFit) {
 export function documentNames(template, records) {
   const allocated = new Set();
   const title = fileStem(template.title);
-  const firstField = template.fields.find(field => !field.fixed);
+  const firstField = template.fields.find(field => !field.fixed && field.kind !== 'image');
   return records.map((record, row) => {
     const defaultStem = records.length === 1 ? title : `${title}-${row + 1}`;
     const value = firstField && textFor(firstField, record);
@@ -118,7 +137,7 @@ function paintBadge(context, width, height) {
 
 function readArtwork(source) {
   if (!artworkCache.has(source)) {
-    if (artworkCache.size >= 3) artworkCache.delete(artworkCache.keys().next().value);
+    if (artworkCache.size >= 20) artworkCache.delete(artworkCache.keys().next().value);
     artworkCache.set(source, new Promise((resolve, reject) => {
       const image = new Image();
       image.onload = () => resolve(image);
@@ -130,6 +149,39 @@ function readArtwork(source) {
     }));
   }
   return artworkCache.get(source);
+}
+
+async function loadFieldImages(template, record) {
+  const loaded = new Map();
+  const tasks = [];
+  for (const field of template.fields) {
+    if (field.kind !== 'image') continue;
+    const src = imageSrcFor(field, record);
+    if (!src) continue;
+    tasks.push(readArtwork(src).then(img => loaded.set(field.id, img)).catch(() => {}));
+  }
+  await Promise.all(tasks);
+  return loaded;
+}
+
+function paintImageBox(context, field, image) {
+  const box = fieldBounds(field);
+  const iw = image.naturalWidth || image.width;
+  const ih = image.naturalHeight || image.height;
+  if (!iw || !ih) return;
+  context.save();
+  context.beginPath();
+  context.rect(box.left, box.top, box.width, box.height);
+  context.clip();
+  const scale = field.imageFit === 'contain'
+    ? Math.min(box.width / iw, box.height / ih)
+    : Math.max(box.width / iw, box.height / ih);
+  const dw = iw * scale;
+  const dh = ih * scale;
+  const dx = box.left + (box.width - dw) / 2;
+  const dy = box.top + (box.height - dh) / 2;
+  context.drawImage(image, dx, dy, dw, dh);
+  context.restore();
 }
 
 function paintBase(context, template, image) {
@@ -145,7 +197,7 @@ function paintBase(context, template, image) {
   }
 }
 
-function paintFields(context, template, record, { guides = false, selected = null, snapX = false, snapY = false } = {}) {
+function paintFields(context, template, record, { guides = false, selected = null, snapX = false, snapY = false, images = null } = {}) {
   if (guides && (snapX || snapY)) {
     context.save();
     context.strokeStyle = '#1f6b58';
@@ -166,10 +218,51 @@ function paintFields(context, template, record, { guides = false, selected = nul
     context.restore();
   }
   for (const field of template.fields) {
-    const value = textFor(field, record);
     const isSelected = selected === field.id;
+    const box = fieldBounds(field);
+    if (field.kind === 'image') {
+      const img = images?.get(field.id);
+      if (img) {
+        paintImageBox(context, field, img);
+      } else if (guides) {
+        context.save();
+        context.fillStyle = 'rgba(21, 76, 58, 0.05)';
+        context.fillRect(box.left, box.top, box.width, box.height);
+        context.fillStyle = '#53685e';
+        context.font = '600 11px Arial, sans-serif';
+        context.textAlign = 'center';
+        context.textBaseline = 'middle';
+        context.fillText(field.label, box.left + box.width / 2, box.top + box.height / 2, box.width - 8);
+        context.restore();
+      }
+      if (guides) {
+        context.save();
+        context.strokeStyle = isSelected ? '#154c3a' : '#8c9a8e';
+        context.lineWidth = isSelected ? 1.5 : 1;
+        context.setLineDash(isSelected ? [] : [4, 3]);
+        context.strokeRect(box.left, box.top, box.width, box.height);
+        context.setLineDash([]);
+        if (isSelected) {
+          const handleSize = Math.max(5, Math.min(8, template.width * 0.01));
+          const midY = box.top + box.height / 2;
+          const midX = box.left + box.width / 2;
+          context.fillStyle = '#fff';
+          context.strokeStyle = '#154c3a';
+          context.lineWidth = 1.4;
+          for (const [hx, hy] of [[box.left, midY], [box.left + box.width, midY], [midX, box.top + box.height]]) {
+            context.beginPath();
+            context.arc(hx, hy, handleSize * 0.65, 0, Math.PI * 2);
+            context.fill();
+            context.stroke();
+          }
+        }
+        context.restore();
+      }
+      continue;
+    }
+
+    const value = textFor(field, record);
     if (guides) {
-      const box = fieldBounds(field);
       context.save();
       if (isSelected) {
         context.fillStyle = 'rgba(21, 76, 58, 0.05)';
@@ -225,12 +318,42 @@ function resetCanvas(canvas, width, height, scale) {
 export async function drawDocument(canvas, template, record = {}, options = {}) {
   const revision = Symbol();
   previewRevision.set(canvas, revision);
-  const image = template.background ? await readArtwork(template.background.data) : null;
+  const [image, images] = await Promise.all([
+    template.background ? readArtwork(template.background.data) : Promise.resolve(null),
+    loadFieldImages(template, record),
+  ]);
   if (previewRevision.get(canvas) !== revision) return;
   const { width, height } = template;
   const context = resetCanvas(canvas, width, height, fitScale(width, height, options.scale ?? 1));
   paintBase(context, template, image);
-  paintFields(context, template, record, options);
+  paintFields(context, template, record, { ...options, images });
+}
+
+export async function preparePhoto(file) {
+  if (!file || file.size > 25 * 1024 * 1024) throw new Error('Choose a photo under 25 MB.');
+  const url = URL.createObjectURL(file);
+  try {
+    const image = new Image();
+    image.src = url;
+    await image.decode();
+    const maxSide = 720;
+    const scale = Math.min(1, maxSide / Math.max(image.naturalWidth, image.naturalHeight));
+    const width = Math.max(1, Math.round(image.naturalWidth * scale));
+    const height = Math.max(1, Math.round(image.naturalHeight * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(0, 0, width, height);
+    ctx.drawImage(image, 0, 0, width, height);
+    const dataUrl = canvas.toDataURL('image/jpeg', 0.9);
+    canvas.width = 1;
+    canvas.height = 1;
+    return dataUrl;
+  } finally {
+    URL.revokeObjectURL(url);
+  }
 }
 
 async function imageToCanvas(file) {
@@ -289,7 +412,7 @@ export async function prepareArtwork(file) {
   const image = /^(image\/png|image\/jpeg)$/.test(type) || (!type && /\.(png|jpe?g)$/.test(name));
   if (!pdf && !image) throw new Error('Choose a PDF, PNG, or JPEG file.');
   const { width, height, canvas } = await (pdf ? pdfToCanvas(file) : imageToCanvas(file));
-  const jpeg = canvas.toDataURL('image/jpeg', 0.95);
+  const jpeg = canvas.toDataURL('image/jpeg', 0.92);
   canvas.width = 1;
   canvas.height = 1;
   return { width, height, background: { type: 'image/jpeg', data: jpeg }, demo: null };
@@ -324,9 +447,10 @@ async function addPage(pdf, template, base, canvas, metrics, scale, record) {
   const page = pdf.addPage([width, height]);
   if (base) page.drawImage(base, { x: 0, y: 0, width, height });
   if (!metrics) return;
+  const images = await loadFieldImages(template, record);
   const context = resetCanvas(canvas, metrics.width, metrics.height, scale);
   context.translate(-metrics.left, -metrics.top);
-  paintFields(context, template, record);
+  paintFields(context, template, record, { images });
   const layer = await pdf.embedPng(await encodeCanvas(canvas, 'image/png'));
   page.drawImage(layer, { x: metrics.left, y: height - metrics.top - metrics.height, width: metrics.width, height: metrics.height });
 }

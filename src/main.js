@@ -1,8 +1,8 @@
 import './style.css';
 import { demos, fileStem, newField, newTemplate, validateTemplate } from './model.mjs';
-import { autoMap, mapRows, parsePasted, readDataFile } from './data.mjs';
-import { decodeLink, editableCopy, encodeLink } from './share.mjs';
-import { drawDocument, fieldBounds, findIssues, outputDocuments, prepareArtwork } from './render.js';
+import { autoMap, incrementSequence, isSequenceField, mapRows, parsePasted, readDataFile } from './data.mjs';
+import { decodeLink, encodeLink, exportBundle, parseImportPayload } from './share.mjs';
+import { drawDocument, fieldBounds, findIssues, outputDocuments, prepareArtwork, preparePhoto } from './render.js';
 
 const $ = id => document.getElementById(id);
 const storageKey = 'paperbatch-templates-v1';
@@ -13,6 +13,8 @@ const mappings = new Map();
 const undoStack = [];
 const redoStack = [];
 let single = Object.create(null);
+let batchOverrides = Object.create(null);
+let batchSeq = Object.create(null);
 let templates = loadLibrary();
 let template = templates[0];
 let shared = false;
@@ -20,9 +22,11 @@ let mode = 'generate';
 let source = 'single';
 let activeField = null;
 let records = [];
+let rawRecords = [];
 let selectedRecord = 0;
 let mappingKey = '';
 let mapping = Object.create(null);
+let batchToolsKey = '';
 let importTable = null;
 let inputError = '';
 let saving = false;
@@ -34,6 +38,7 @@ let dragState = null;
 let dragRaf = 0;
 let snapGuides = { snapX: false, snapY: false };
 let zoomMode = 'fit';
+let photoTarget = null;
 
 function notice(message, sticky = false) {
   $('status').textContent = message;
@@ -57,7 +62,7 @@ function persist() {
   try {
     localStorage.setItem(storageKey, JSON.stringify(templates));
   } catch {
-    notice('This browser could not save the template. Download an editable copy to keep it.', true);
+    notice('Storage is full on this browser. Download a backup template file to keep your designs.', true);
   }
 }
 
@@ -141,12 +146,58 @@ function selectControl(label, choices, value, onChange) {
   return wrapper;
 }
 
+function photoControl(label, currentSrc, onPick, onClear) {
+  const wrap = document.createElement('div');
+  wrap.className = 'photo-control';
+  const title = document.createElement('span');
+  title.textContent = label;
+  const row = document.createElement('div');
+  row.className = 'photo-row';
+
+  let thumb;
+  if (currentSrc) {
+    thumb = document.createElement('img');
+    thumb.className = 'photo-thumb';
+    thumb.src = currentSrc;
+    thumb.alt = label;
+  } else {
+    thumb = document.createElement('div');
+    thumb.className = 'photo-thumb empty';
+    thumb.textContent = 'None';
+  }
+
+  const btns = document.createElement('div');
+  btns.className = 'photo-btns';
+  const pickBtn = document.createElement('button');
+  pickBtn.type = 'button';
+  pickBtn.className = 'button';
+  pickBtn.textContent = currentSrc ? 'Change photo' : 'Choose photo';
+  pickBtn.addEventListener('click', onPick);
+  btns.append(pickBtn);
+
+  if (currentSrc) {
+    const clearBtn = document.createElement('button');
+    clearBtn.type = 'button';
+    clearBtn.className = 'text-button remove';
+    clearBtn.textContent = 'Clear';
+    clearBtn.addEventListener('click', onClear);
+    btns.append(clearBtn);
+  }
+
+  row.append(thumb, btns);
+  wrap.append(title, row);
+  return wrap;
+}
+
 function renderLibrary() {
   $('library').replaceChildren(...templates.map(item => option(item.id, item.title, item.id === template.id)));
 }
 
 function clearInputs() {
   single = Object.create(null);
+  batchOverrides = Object.create(null);
+  batchSeq = Object.create(null);
+  batchToolsKey = '';
   $('paste').value = '';
   $('file-name').textContent = '';
   importTable = null;
@@ -167,7 +218,7 @@ function resetDeleteConfirm() {
 function openTemplate(next, nextMode = mode) {
   if (!shared && next.id !== template.id) {
     drafts.set(template.id, {
-      single, source, importTable,
+      single, batchOverrides, batchSeq, source, importTable,
       paste: $('paste').value, filename: $('file-name').textContent,
       output: $('output-type').value, selectedRecord,
     });
@@ -181,7 +232,7 @@ function openTemplate(next, nextMode = mode) {
   clearInputs();
   const draft = !shared && drafts.get(next.id);
   if (draft) {
-    ({ single, source, importTable, selectedRecord } = draft);
+    ({ single, batchOverrides, batchSeq, source, importTable, selectedRecord } = draft);
     $('paste').value = draft.paste;
     $('file-name').textContent = draft.filename;
     $('output-type').value = draft.output;
@@ -192,9 +243,16 @@ function openTemplate(next, nextMode = mode) {
   showMode(nextMode);
 }
 
-function addTemplate(next) {
+function addTemplate(next, targetMode = 'design') {
   templates = [...templates, validateTemplate(next)];
-  openTemplate(templates.at(-1), 'design');
+  openTemplate(templates.at(-1), targetMode);
+  persist();
+}
+
+function addTemplatesBundle(list) {
+  const validated = list.map(validateTemplate);
+  templates = [...templates, ...validated];
+  openTemplate(validated[0], 'generate');
   persist();
 }
 
@@ -217,17 +275,41 @@ function showInput(next) {
   updateGenerated();
 }
 
+function pickPhotoFor(handler) {
+  photoTarget = handler;
+  $('photo-file-input').click();
+}
+
 function renderSingle() {
   const editableFields = template.fields.filter(field => !field.fixed);
-  $('data-single').replaceChildren(...editableFields.map(field => control(
-    field.label + (field.required && !field.defaultValue ? ' *' : ''), 'text', single[field.id] ?? '',
-    value => {
-      single[field.id] = value;
-      updateGenerated();
-    },
-    { placeholder: field.defaultValue || `Enter ${field.label.toLowerCase()}`, maxLength: 1000 }
-  )));
-  if (!editableFields.length) $('data-single').textContent = 'This template has no variable fields.';
+  const container = $('data-single');
+  container.replaceChildren(...editableFields.map(field => {
+    if (field.kind === 'image') {
+      return photoControl(
+        field.label + (field.required && !field.defaultValue ? ' *' : ''),
+        single[field.id] || '',
+        () => pickPhotoFor(dataUrl => {
+          single[field.id] = dataUrl;
+          renderSingle();
+          updateGenerated();
+        }),
+        () => {
+          delete single[field.id];
+          renderSingle();
+          updateGenerated();
+        },
+      );
+    }
+    return control(
+      field.label + (field.required && !field.defaultValue ? ' *' : ''), 'text', single[field.id] ?? '',
+      value => {
+        single[field.id] = value;
+        updateGenerated();
+      },
+      { placeholder: field.defaultValue || `Enter ${field.label.toLowerCase()}`, maxLength: 1000 }
+    );
+  }));
+  if (!editableFields.length) container.textContent = 'This template has no variable fields.';
 }
 
 function displayMapping(table) {
@@ -235,7 +317,7 @@ function displayMapping(table) {
     $('mapping').hidden = true;
     return;
   }
-  const editableFields = template.fields.filter(field => !field.fixed);
+  const editableFields = template.fields.filter(field => !field.fixed && field.kind !== 'image');
   const key = JSON.stringify([template.id, source, table.headers, editableFields.map(({ id, label }) => [id, label])]);
   if (key === mappingKey) {
     $('mapping').hidden = false;
@@ -258,43 +340,139 @@ function displayMapping(table) {
   )));
 }
 
+function applyBatchAdjustments(baseRows) {
+  if (source === 'single') return baseRows;
+  const editableFields = template.fields.filter(f => !f.fixed);
+  return baseRows.map((row, index) => {
+    const next = { ...row };
+    for (const field of editableFields) {
+      const seq = batchSeq[field.id];
+      if (seq?.enabled && !next[field.id]) {
+        next[field.id] = incrementSequence(seq.seed || field.defaultValue || '001', index);
+      } else if (batchOverrides[field.id] && !next[field.id]) {
+        next[field.id] = batchOverrides[field.id];
+      }
+    }
+    return next;
+  });
+}
+
+function renderBatchTools() {
+  const container = $('batch-tools');
+  const editableFields = template.fields.filter(f => !f.fixed && f.kind !== 'image');
+  const shouldShow = source !== 'single' && rawRecords.length >= 1 && editableFields.length > 1;
+  if (!shouldShow) {
+    container.hidden = true;
+    batchToolsKey = '';
+    return;
+  }
+  const extraFields = editableFields.slice(1);
+  const key = JSON.stringify([template.id, source, extraFields.map(f => [f.id, f.label])]);
+  container.hidden = false;
+  if (key === batchToolsKey) return;
+  batchToolsKey = key;
+
+  const heading = document.createElement('h3');
+  heading.textContent = 'Batch defaults & auto-number';
+  const items = extraFields.map(field => {
+    if (isSequenceField(field)) {
+      const row = document.createElement('div');
+      row.className = 'batch-row';
+      const lbl = document.createElement('label');
+      lbl.textContent = `${field.label} (in order)`;
+      const seqWrap = document.createElement('div');
+      seqWrap.className = 'batch-seq';
+
+      const checkLabel = document.createElement('label');
+      checkLabel.className = 'batch-check';
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.checked = Boolean(batchSeq[field.id]?.enabled);
+      const span = document.createElement('span');
+      span.textContent = 'Auto';
+      checkLabel.append(cb, span);
+
+      const seedInput = document.createElement('input');
+      seedInput.type = 'text';
+      seedInput.placeholder = field.defaultValue || 'Start (e.g. MTC-001)';
+      seedInput.value = batchSeq[field.id]?.seed ?? '';
+
+      const syncSeq = () => {
+        batchSeq[field.id] = { enabled: cb.checked, seed: seedInput.value.trim() };
+        records = applyBatchAdjustments(rawRecords);
+        refreshOutput();
+        updatePreview();
+      };
+      cb.addEventListener('change', syncSeq);
+      seedInput.addEventListener('input', () => {
+        if (seedInput.value.trim() && !cb.checked) cb.checked = true;
+        syncSeq();
+      });
+      seqWrap.append(checkLabel, seedInput);
+      row.append(lbl, seqWrap);
+      return row;
+    }
+    return control(
+      `${field.label} (shared for batch)`,
+      'text',
+      batchOverrides[field.id] ?? '',
+      val => {
+        batchOverrides[field.id] = val;
+        records = applyBatchAdjustments(rawRecords);
+        refreshOutput();
+        updatePreview();
+      },
+      { placeholder: field.defaultValue || `Apply to all rows`, maxLength: 500 }
+    );
+  });
+  container.replaceChildren(heading, ...items);
+}
+
 function updateGenerated() {
   for (const input of inputs) {
     $(`data-${input}`).hidden = input !== source;
     document.querySelector(`[data-input="${input}"]`).setAttribute('aria-pressed', String(input === source));
   }
-  const editableFields = template.fields.filter(field => !field.fixed);
-  $('paste-help').textContent = editableFields.length === 1
-    ? 'Enter one value per line or paste a table.'
-    : 'Paste spreadsheet rows with column headings.';
-  $('paste').placeholder = editableFields.length < 2 ? 'One value per line' : 'Paste a table from your spreadsheet';
+  const editableFields = template.fields.filter(field => !field.fixed && field.kind !== 'image');
+  $('paste-help').textContent = editableFields.length <= 1
+    ? 'One name per line, or paste a table.'
+    : 'Paste names, a table, or type: names: Ali, Sara / date: 11 April 2026 / cert: MTC-001';
+  $('paste').placeholder = editableFields.length < 2
+    ? 'One value per line'
+    : 'names: shukoor, shuhaib, dj\ndate: 27/11/2026\ncert: MTC-HJM-2026-001';
   let table;
   inputError = '';
   try {
     if (source === 'single') {
-      records = !editableFields.some(field => field.required && !field.defaultValue)
+      rawRecords = !editableFields.some(field => field.required && !field.defaultValue)
         || Object.values(single).some(value => value.trim()) ? [single] : [];
     }
     if (source === 'paste') {
       const text = $('paste').value;
-      const result = text.trim() ? parsePasted(text, editableFields) : null;
+      const result = text.trim() ? parsePasted(text, template.fields.filter(f => !f.fixed)) : null;
       table = result?.kind === 'table' ? result.table : null;
-      records = result?.records ?? [];
+      rawRecords = result?.records ?? [];
     }
     if (source === 'file') {
       table = importTable;
-      records = [];
+      rawRecords = [];
     }
     displayMapping(table);
-    if (table) records = mapRows(table, mapping);
+    if (table) rawRecords = mapRows(table, mapping);
   } catch (error) {
-    records = [];
+    rawRecords = [];
     displayMapping(null);
     inputError = error.message;
   }
+  records = applyBatchAdjustments(rawRecords);
+  renderBatchTools();
   selectedRecord = Math.min(selectedRecord, Math.max(0, records.length - 1));
   refreshOutput();
   updatePreview();
+}
+
+function canWebShareFiles() {
+  return typeof navigator !== 'undefined' && typeof navigator.share === 'function' && typeof navigator.canShare === 'function';
 }
 
 function refreshOutput() {
@@ -313,7 +491,9 @@ function refreshOutput() {
     ? `${records.length > 1 ? `Row ${first.row + 1} · ` : ''}${first.message}${issues.length > 1 ? ` (+${issues.length - 1} more)` : ''}`
     : '');
   $('issues').hidden = !($('issues').textContent);
-  $('download').disabled = saving || required || !records.length || Boolean(inputError);
+  const blocked = saving || required || !records.length || Boolean(inputError);
+  $('download').disabled = blocked;
+  $('share-file').hidden = !canWebShareFiles() || blocked;
   if (!saving) $('download').textContent = output.value === 'zip' ? 'Download ZIP' : 'Download PDF';
 }
 
@@ -379,6 +559,7 @@ function renderDesign() {
   $('delete-template').hidden = shared || templates.length <= 1;
   $('add-field').disabled = template.fields.length >= 100;
   $('add-text').disabled = template.fields.length >= 100;
+  $('add-photo').disabled = template.fields.length >= 100;
   $('fields').replaceChildren(...template.fields.map(field => {
     const button = document.createElement('button');
     button.type = 'button';
@@ -396,48 +577,31 @@ function renderDesign() {
   const field = template.fields.find(item => item.id === activeField);
   if (!field) return;
 
-  const styleBar = document.createElement('div');
-  styleBar.className = 'style-toggles';
-  const chipRow = document.createElement('div');
-  chipRow.className = 'toggle-chip-row';
-
-  const boldBtn = document.createElement('button');
-  boldBtn.type = 'button';
-  boldBtn.className = 'chip-btn';
-  boldBtn.textContent = 'Bold';
-  boldBtn.setAttribute('aria-pressed', String(field.weight === 'bold'));
-  boldBtn.addEventListener('click', () => editField({ weight: field.weight === 'bold' ? undefined : 'bold' }, { refresh: true }));
-
-  const italicBtn = document.createElement('button');
-  italicBtn.type = 'button';
-  italicBtn.className = 'chip-btn';
-  italicBtn.textContent = 'Italic';
-  italicBtn.setAttribute('aria-pressed', String(field.italic === true));
-  italicBtn.addEventListener('click', () => editField({ italic: field.italic ? undefined : true }, { refresh: true }));
-
-  const centerBtn = document.createElement('button');
-  centerBtn.type = 'button';
-  centerBtn.className = 'chip-btn';
-  centerBtn.textContent = 'Center H';
-  centerBtn.addEventListener('click', () => {
-    editField({ x: Math.max(0, Math.round((template.width - field.width) / 2)) }, { refresh: true });
-  });
-
-  chipRow.append(boldBtn, italicBtn, centerBtn);
-  styleBar.append(chipRow);
-
+  const isImage = field.kind === 'image';
   const grid = document.createElement('div');
   grid.className = 'field-grid';
-  grid.append(
-    control('Left position (pt)', 'number', Math.round(field.x), x => editField({ x }, { refresh: true }), { min: 0, max: Math.max(0, Math.round(template.width - field.width)), step: 'any' }),
-    control('Vertical center (pt)', 'number', Math.round(field.y), y => editField({ y }, { refresh: true }), { min: 0, max: Math.round(template.height), step: 'any' }),
-    control('Field width (pt)', 'number', Math.round(field.width), width => editField({ width }, { refresh: true }), { min: 1, max: Math.max(1, Math.round(template.width - field.x)), step: 'any' }),
-    control('Text size (pt)', 'number', Math.round(field.size), size => editField({ size }, { refresh: true }), { min: 4, max: 240, step: 'any' }),
-    selectControl('Alignment', [['left', 'Left'], ['center', 'Center'], ['right', 'Right']], field.align, align => editField({ align })),
-    selectControl('Typeface', [['serif', 'Serif'], ['sans', 'Sans serif']], field.font, font => editField({ font })),
-    control('Text color', 'color', field.color, color => editField({ color })),
-  );
-  if (!field.fixed) grid.append(control('Required', 'checkbox', field.required, required => editField({ required })));
+
+  if (isImage) {
+    grid.append(
+      control('Left position (pt)', 'number', Math.round(field.x), x => editField({ x }, { refresh: true }), { min: 0, max: Math.max(0, Math.round(template.width - field.width)), step: 'any' }),
+      control('Top position (pt)', 'number', Math.round(field.y), y => editField({ y }, { refresh: true }), { min: 0, max: Math.max(0, Math.round(template.height - (field.height ?? 120))), step: 'any' }),
+      control('Width (pt)', 'number', Math.round(field.width), width => editField({ width }, { refresh: true }), { min: 4, max: Math.max(4, Math.round(template.width - field.x)), step: 'any' }),
+      control('Height (pt)', 'number', Math.round(field.height ?? 120), height => editField({ height }, { refresh: true }), { min: 4, max: Math.max(4, Math.round(template.height - field.y)), step: 'any' }),
+      selectControl('Photo fit', [['cover', 'Fill frame (crop)'], ['contain', 'Fit inside']], field.imageFit ?? 'cover', fit => editField({ imageFit: fit === 'contain' ? 'contain' : undefined })),
+      control('Required', 'checkbox', field.required, required => editField({ required })),
+    );
+  } else {
+    grid.append(
+      control('Left position (pt)', 'number', Math.round(field.x), x => editField({ x }, { refresh: true }), { min: 0, max: Math.max(0, Math.round(template.width - field.width)), step: 'any' }),
+      control('Vertical center (pt)', 'number', Math.round(field.y), y => editField({ y }, { refresh: true }), { min: 0, max: Math.round(template.height), step: 'any' }),
+      control('Field width (pt)', 'number', Math.round(field.width), width => editField({ width }, { refresh: true }), { min: 1, max: Math.max(1, Math.round(template.width - field.x)), step: 'any' }),
+      control('Text size (pt)', 'number', Math.round(field.size), size => editField({ size }, { refresh: true }), { min: 4, max: 240, step: 'any' }),
+      selectControl('Alignment', [['left', 'Left'], ['center', 'Center'], ['right', 'Right']], field.align, align => editField({ align })),
+      selectControl('Typeface', [['serif', 'Serif'], ['sans', 'Sans serif']], field.font, font => editField({ font })),
+      control('Text color', 'color', field.color, color => editField({ color })),
+    );
+    if (!field.fixed) grid.append(control('Required', 'checkbox', field.required, required => editField({ required })));
+  }
 
   const footerActions = document.createElement('div');
   footerActions.className = 'field-footer-actions';
@@ -452,7 +616,7 @@ function renderDesign() {
       ...field,
       id: newField().id,
       label: `${field.label} copy`.slice(0, 100),
-      y: Math.min(template.height, Math.round(field.y + Math.max(18, field.size * 0.9))),
+      y: Math.min(template.height - (isImage ? (field.height ?? 120) : 0), Math.round(field.y + Math.max(18, field.size * 0.9))),
     });
     activeField = copy.id;
     saveTemplate({ ...template, fields: [...template.fields, copy] });
@@ -473,18 +637,64 @@ function renderDesign() {
 
   footerActions.append(duplicateBtn, remove);
 
-  editor.append(
-    control('Field label', 'text', field.label, (label) => {
-      if (!label.trim()) return;
-      editField({ label }, { recordHistory: false });
-      const current = $('fields').querySelector('[aria-pressed="true"]');
-      if (current) current.textContent = label;
-    }, { maxLength: 100 }),
-    control(field.fixed ? 'Text' : 'Default value', 'text', field.defaultValue, defaultValue => editField({ defaultValue }, { recordHistory: false }), { maxLength: 1000 }),
-    styleBar,
-    grid,
-    footerActions,
-  );
+  const labelInput = control('Field label', 'text', field.label, (label) => {
+    if (!label.trim()) return;
+    editField({ label }, { recordHistory: false });
+    const current = $('fields').querySelector('[aria-pressed="true"]');
+    if (current) current.textContent = label;
+  }, { maxLength: 100 });
+
+  if (isImage) {
+    editor.append(
+      labelInput,
+      photoControl(
+        'Default photo (optional)',
+        field.defaultValue,
+        () => pickPhotoFor(dataUrl => editField({ defaultValue: dataUrl }, { refresh: true })),
+        () => editField({ defaultValue: '' }, { refresh: true }),
+      ),
+      grid,
+      footerActions,
+    );
+  } else {
+    const styleBar = document.createElement('div');
+    styleBar.className = 'style-toggles';
+    const chipRow = document.createElement('div');
+    chipRow.className = 'toggle-chip-row';
+
+    const boldBtn = document.createElement('button');
+    boldBtn.type = 'button';
+    boldBtn.className = 'chip-btn';
+    boldBtn.textContent = 'Bold';
+    boldBtn.setAttribute('aria-pressed', String(field.weight === 'bold'));
+    boldBtn.addEventListener('click', () => editField({ weight: field.weight === 'bold' ? undefined : 'bold' }, { refresh: true }));
+
+    const italicBtn = document.createElement('button');
+    italicBtn.type = 'button';
+    italicBtn.className = 'chip-btn';
+    italicBtn.textContent = 'Italic';
+    italicBtn.setAttribute('aria-pressed', String(field.italic === true));
+    italicBtn.addEventListener('click', () => editField({ italic: field.italic ? undefined : true }, { refresh: true }));
+
+    const centerBtn = document.createElement('button');
+    centerBtn.type = 'button';
+    centerBtn.className = 'chip-btn';
+    centerBtn.textContent = 'Center H';
+    centerBtn.addEventListener('click', () => {
+      editField({ x: Math.max(0, Math.round((template.width - field.width) / 2)) }, { refresh: true });
+    });
+
+    chipRow.append(boldBtn, italicBtn, centerBtn);
+    styleBar.append(chipRow);
+
+    editor.append(
+      labelInput,
+      control(field.fixed ? 'Text' : 'Default value', 'text', field.defaultValue, defaultValue => editField({ defaultValue }, { recordHistory: false }), { maxLength: 1000 }),
+      styleBar,
+      grid,
+      footerActions,
+    );
+  }
 }
 
 function download(blob, name) {
@@ -513,6 +723,21 @@ function connectFile(button, input, handler, limit = maxFile) {
   });
 }
 
+$('photo-file-input').addEventListener('change', async event => {
+  const file = event.target.files[0];
+  event.target.value = '';
+  const target = photoTarget;
+  photoTarget = null;
+  if (!file || !target) return;
+  try {
+    const dataUrl = await preparePhoto(file);
+    target(dataUrl);
+    notice('Photo added.');
+  } catch (error) {
+    notice(error.message, true);
+  }
+});
+
 async function handleArtworkFile(file) {
   if (!file) return;
   if (file.size > maxFile) throw new Error('This file is too large. Use a smaller file.');
@@ -525,9 +750,12 @@ async function handleArtworkFile(file) {
   const fields = template.fields.map(field => ({
     ...field,
     x: Math.min(artwork.width - 1, field.x * scaleX),
-    y: Math.min(artwork.height, field.y * scaleY),
+    y: Math.min(field.kind === 'image' ? artwork.height - 1 : artwork.height, field.y * scaleY),
     width: Math.min(artwork.width - Math.min(artwork.width - 1, field.x * scaleX), Math.max(1, field.width * scaleX)),
     size: Math.max(4, Math.min(240, field.size * Math.min(scaleX, scaleY))),
+    ...(field.kind === 'image' ? {
+      height: Math.min(artwork.height - Math.min(artwork.height - 1, field.y * scaleY), Math.max(4, (field.height ?? 120) * scaleY)),
+    } : {}),
   }));
   saveTemplate({ ...template, ...artwork, fields });
   renderDesign();
@@ -560,8 +788,12 @@ function hitTestCanvas(ptX, ptY, ptPerPx) {
   if (selected) {
     const box = fieldBounds(selected);
     const inY = ptY >= box.top - handleTol * 0.5 && ptY <= box.top + box.height + handleTol * 0.5;
+    const inX = ptX >= box.left - handleTol * 0.5 && ptX <= box.left + box.width + handleTol * 0.5;
     if (inY && Math.abs(ptX - box.left) <= handleTol) return { kind: 'resize-left', field: selected };
     if (inY && Math.abs(ptX - (box.left + box.width)) <= handleTol) return { kind: 'resize-right', field: selected };
+    if (selected.kind === 'image' && inX && Math.abs(ptY - (box.top + box.height)) <= handleTol) {
+      return { kind: 'resize-bottom', field: selected };
+    }
   }
   const pad = Math.max(4, 4 * ptPerPx);
   for (let i = template.fields.length - 1; i >= 0; i--) {
@@ -582,9 +814,10 @@ $('paper').addEventListener('pointerdown', event => {
     if (!activeField) return;
     const field = template.fields.find(item => item.id === activeField);
     if (!field) return;
+    const isImage = field.kind === 'image';
     editField({
       x: Math.max(0, Math.min(template.width - field.width, Math.round(ptX - field.width / 2))),
-      y: Math.max(0, Math.min(template.height, Math.round(ptY))),
+      y: Math.max(0, Math.min(isImage ? template.height - (field.height ?? 120) : template.height, Math.round(isImage ? ptY - (field.height ?? 120) / 2 : ptY))),
     }, { refresh: true });
     return;
   }
@@ -603,6 +836,8 @@ $('paper').addEventListener('pointerdown', event => {
     origX: hit.field.x,
     origY: hit.field.y,
     origWidth: hit.field.width,
+    origHeight: hit.field.height ?? 120,
+    isImage: hit.field.kind === 'image',
     snapshot: structuredClone(template),
     moved: false,
   };
@@ -614,7 +849,7 @@ $('paper').addEventListener('pointermove', event => {
   const { ptX, ptY, ptPerPx } = canvasPoint(event);
   if (!dragState) {
     const hit = hitTestCanvas(ptX, ptY, ptPerPx);
-    $('paper').classList.toggle('can-resize', hit?.kind === 'resize-left' || hit?.kind === 'resize-right');
+    $('paper').classList.toggle('can-resize', hit?.kind === 'resize-left' || hit?.kind === 'resize-right' || hit?.kind === 'resize-bottom');
     $('paper').classList.toggle('can-grab', hit?.kind === 'move');
     return;
   }
@@ -626,15 +861,17 @@ $('paper').addEventListener('pointermove', event => {
   let next = {};
   snapGuides = { snapX: false, snapY: false };
   if (dragState.kind === 'move') {
+    const maxY = dragState.isImage ? template.height - dragState.origHeight : template.height;
     let nx = Math.max(0, Math.min(template.width - dragState.origWidth, dragState.origX + dx));
-    let ny = Math.max(0, Math.min(template.height, dragState.origY + dy));
+    let ny = Math.max(0, Math.min(maxY, dragState.origY + dy));
     const centerX = nx + dragState.origWidth / 2;
     if (Math.abs(centerX - template.width / 2) <= 5) {
       nx = Math.max(0, Math.min(template.width - dragState.origWidth, template.width / 2 - dragState.origWidth / 2));
       snapGuides.snapX = true;
     }
-    if (Math.abs(ny - template.height / 2) <= 5) {
-      ny = template.height / 2;
+    const centerY = dragState.isImage ? ny + dragState.origHeight / 2 : ny;
+    if (Math.abs(centerY - template.height / 2) <= 5) {
+      ny = dragState.isImage ? template.height / 2 - dragState.origHeight / 2 : template.height / 2;
       snapGuides.snapY = true;
     }
     next = { x: Math.round(nx), y: Math.round(ny) };
@@ -646,6 +883,9 @@ $('paper').addEventListener('pointermove', event => {
     const nx = Math.max(0, Math.min(right - 24, dragState.origX + dx));
     const nw = right - nx;
     next = { x: Math.round(nx), width: Math.round(nw) };
+  } else if (dragState.kind === 'resize-bottom') {
+    const nh = Math.max(24, Math.min(template.height - dragState.origY, dragState.origHeight + dy));
+    next = { height: Math.round(nh) };
   }
 
   template = validateTemplate({
@@ -699,6 +939,7 @@ window.addEventListener('keydown', event => {
   const field = template.fields.find(f => f.id === activeField);
   if (!field) return;
   const step = event.shiftKey ? 10 : 1;
+  const maxY = field.kind === 'image' ? template.height - (field.height ?? 120) : template.height;
   if (event.key === 'ArrowLeft') {
     event.preventDefault();
     editField({ x: Math.max(0, Math.round(field.x - step)) }, { refresh: true });
@@ -710,7 +951,7 @@ window.addEventListener('keydown', event => {
     editField({ y: Math.max(0, Math.round(field.y - step)) }, { refresh: true });
   } else if (event.key === 'ArrowDown') {
     event.preventDefault();
-    editField({ y: Math.min(Math.round(template.height), Math.round(field.y + step)) }, { refresh: true });
+    editField({ y: Math.min(Math.round(maxY), Math.round(field.y + step)) }, { refresh: true });
   }
 });
 
@@ -738,12 +979,16 @@ $('page-size').addEventListener('change', () => {
   const fields = template.fields.map(field => {
     const nx = Math.max(0, Math.min(w - 1, Math.round(field.x * scaleX)));
     const nw = Math.max(1, Math.min(w - nx, Math.round(field.width * scaleX)));
+    const ny = Math.max(0, Math.min(field.kind === 'image' ? h - 4 : h, Math.round(field.y * scaleY)));
     return {
       ...field,
       x: nx,
-      y: Math.max(0, Math.min(h, Math.round(field.y * scaleY))),
+      y: ny,
       width: nw,
       size: Math.max(4, Math.min(240, Math.round(field.size * Math.min(scaleX, scaleY)))),
+      ...(field.kind === 'image' ? {
+        height: Math.max(4, Math.min(h - ny, Math.round((field.height ?? 120) * scaleY))),
+      } : {}),
     };
   });
   saveTemplate({ ...template, width: w, height: h, fields });
@@ -823,10 +1068,18 @@ $('new-template').addEventListener('click', () => addTemplate(newTemplate()));
 $('paste').addEventListener('input', updateGenerated);
 for (const button of document.querySelectorAll('[data-input]')) button.addEventListener('click', () => showInput(button.dataset.input));
 $('sample').addEventListener('click', () => {
-  const editableFields = template.fields.filter(field => !field.fixed);
-  $('paste').value = editableFields.length <= 1 ? 'Avery Morgan\nJamie Rivera\nRiley Chen' :
-    [editableFields.map(field => field.label), ...['Avery Morgan', 'Jamie Rivera', 'Riley Chen'].map(name =>
-      editableFields.map((field, index) => index === 0 ? name : field.defaultValue || 'Sample'))].map(row => row.join('\t')).join('\n');
+  const editableFields = template.fields.filter(field => !field.fixed && field.kind !== 'image');
+  if (editableFields.length <= 1) {
+    $('paste').value = 'Avery Morgan\nJamie Rivera\nRiley Chen';
+  } else {
+    const seqField = editableFields.find(isSequenceField);
+    const lines = ['names: Avery Morgan, Jamie Rivera, Riley Chen'];
+    for (const f of editableFields.slice(1)) {
+      if (f.id === seqField?.id) lines.push(`${f.label}: ${f.defaultValue || 'MTC-001'}`);
+      else if (f.defaultValue) lines.push(`${f.label}: ${f.defaultValue}`);
+    }
+    $('paste').value = lines.join('\n');
+  }
   selectedRecord = 0;
   updateGenerated();
 });
@@ -838,7 +1091,8 @@ for (const [id, move] of [['prev', -1], ['next', 1]]) {
   });
 }
 $('output-type').addEventListener('change', refreshOutput);
-$('download').addEventListener('click', async () => {
+
+async function runExport(shareDirectly = false) {
   saving = true;
   $('download').textContent = 'Preparing files…';
   refreshOutput();
@@ -846,24 +1100,42 @@ $('download').addEventListener('click', async () => {
     const result = await outputDocuments(template, records.map(record => ({ ...record })), $('output-type').value, fraction => {
       $('download').textContent = `Preparing files… ${Math.round(fraction * 100)}%`;
     });
+    if (shareDirectly && canWebShareFiles()) {
+      const file = new File([result.blob], result.name, { type: result.blob.type });
+      if (navigator.canShare({ files: [file] })) {
+        await navigator.share({ files: [file], title: template.title });
+        notice('Shared.');
+        return;
+      }
+    }
     download(result.blob, result.name);
     notice('Download ready.');
   } catch (error) {
-    notice(error.message, true);
+    if (error?.name !== 'AbortError') notice(error.message, true);
   } finally {
     saving = false;
     refreshOutput();
   }
-});
+}
+
+$('download').addEventListener('click', () => runExport(false));
+$('share-file').addEventListener('click', () => runExport(true));
+
 connectFile('pick-data', 'data-file-input', handleSpreadsheetFile, 10 * 1024 * 1024);
 connectFile('import-template', 'template-file', async file => {
   const json = JSON.parse(await file.text());
-  if (json?.kind === 'paperbatch-fill' && json.version === 1) {
-    openFillOnly(validateTemplate(json.template));
+  const parsed = parseImportPayload(json);
+  if (parsed.kind === 'bundle') {
+    addTemplatesBundle(parsed.templates);
+    notice(`Imported ${parsed.templates.length} templates.`);
+    return;
+  }
+  if (parsed.kind === 'fill') {
+    openFillOnly(parsed.template);
     notice('Fill-only template opened.');
     return;
   }
-  addTemplate(editableCopy(json));
+  addTemplate(parsed.template);
   notice('Editable template imported.');
 });
 connectFile('pick-art', 'art-file', handleArtworkFile);
@@ -880,11 +1152,17 @@ $('title').addEventListener('change', () => {
   }
   $('title').value = template.title;
 });
-function addField(fixed) {
+function addField(kind) {
   const { width, height } = template;
+  const isImage = kind === 'image';
+  const fixed = kind === 'fixed';
   const field = newField({
-    label: fixed ? 'Fixed text' : template.fields.some(item => !item.fixed) ? `Field ${template.fields.length + 1}` : 'Name',
-    x: Math.round(width * .15), y: Math.round(height * .5), width: Math.round(width * .7), size: Math.round(Math.max(4, Math.min(42, height * .07))),
+    label: isImage ? 'Photo' : fixed ? 'Fixed text' : template.fields.some(item => !item.fixed && item.kind !== 'image') ? `Field ${template.fields.length + 1}` : 'Name',
+    x: isImage ? Math.round(width * 0.08) : Math.round(width * .15),
+    y: isImage ? Math.round(height * 0.3) : Math.round(height * .5),
+    width: isImage ? Math.round(Math.min(120, width * 0.18)) : Math.round(width * .7),
+    size: Math.round(Math.max(4, Math.min(42, height * .07))),
+    ...(isImage ? { kind: 'image', height: Math.round(Math.min(150, height * 0.25)), required: false } : {}),
     ...(fixed ? { fixed: true, required: false, defaultValue: 'Your text' } : {}),
   });
   activeField = field.id;
@@ -892,8 +1170,9 @@ function addField(fixed) {
   renderDesign();
   updatePreview();
 }
-$('add-field').addEventListener('click', () => addField(false));
-$('add-text').addEventListener('click', () => addField(true));
+$('add-field').addEventListener('click', () => addField('field'));
+$('add-text').addEventListener('click', () => addField('fixed'));
+$('add-photo').addEventListener('click', () => addField('image'));
 
 $('share').addEventListener('click', () => {
   $('share-status').textContent = '';
@@ -908,6 +1187,12 @@ $('export-fill').addEventListener('click', () => {
   const json = { kind: 'paperbatch-fill', version: 1, template: validateTemplate(template) };
   download(new Blob([JSON.stringify(json)], { type: 'application/json' }),
     `${fileStem(template.title)}.fill.paperbatch.json`);
+});
+$('export-bundle').addEventListener('click', () => {
+  const json = exportBundle(templates);
+  download(new Blob([JSON.stringify(json)], { type: 'application/json' }),
+    'paperbatch-templates-backup.paperbatch.json');
+  $('share-status').textContent = `Exported ${templates.length} templates.`;
 });
 $('make-link').addEventListener('click', () => {
   try {
@@ -929,6 +1214,16 @@ $('copy-link').addEventListener('click', async () => {
   } catch {
     $('share-status').textContent = 'Copy the selected link using your device’s copy command.';
   }
+});
+
+$('help-btn').addEventListener('click', () => $('help-dialog').showModal());
+
+let mobileOnStage = false;
+$('mobile-jump').addEventListener('click', () => {
+  mobileOnStage = !mobileOnStage;
+  const target = mobileOnStage ? $('stage-section') : $('panel-section');
+  target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  $('mobile-jump').textContent = mobileOnStage ? 'Back to form' : 'Preview';
 });
 
 function openFillOnly(linked) {

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { demos } from '../src/model.mjs';
-import { encodeLink, decodeLink, editableCopy } from '../src/share.mjs';
+import { encodeLink, decodeLink, editableCopy, exportBundle, parseImportPayload } from '../src/share.mjs';
 
 test('fill-only link carries design details without recipient rows', () => {
   const template = { ...demos[0], title: 'Épreuve', records: [{ private: 'secret fixture' }] };
@@ -19,4 +19,13 @@ test('editing a copied design produces a new template identity', () => {
 
 test('fill links reject embedded artwork', () => {
   assert.throws(() => encodeLink({ ...demos[0], background: {} }, 'https://example.test'), /artwork/i);
+});
+
+test('template bundle export and import assigns fresh identities to all templates', () => {
+  const bundle = exportBundle(demos);
+  const imported = parseImportPayload(bundle);
+  assert.equal(imported.kind, 'bundle');
+  assert.equal(imported.templates.length, demos.length);
+  assert.notEqual(imported.templates[0].id, demos[0].id);
+  assert.notEqual(imported.templates[1].id, demos[1].id);
 });

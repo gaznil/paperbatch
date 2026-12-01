@@ -48,3 +48,19 @@ test('optional bold and italic field styling round-trips without altering defaul
   assert.equal('weight' in validated.fields[1], false);
   assert.equal('italic' in validated.fields[1], false);
 });
+
+test('image photo fields validate dimensions, fit mode, and embedded photo data', () => {
+  const draft = model.newTemplate({
+    fields: [
+      model.newField({ id: 'photo', kind: 'image', width: 112, height: 142, imageFit: 'contain' }),
+    ],
+  });
+  const validated = model.validateTemplate(draft);
+  assert.equal(validated.fields[0].kind, 'image');
+  assert.equal(validated.fields[0].height, 142);
+  assert.equal(validated.fields[0].imageFit, 'contain');
+  assert.throws(() => model.validateTemplate({
+    ...draft,
+    fields: [{ ...draft.fields[0], defaultValue: 'https://example.invalid/photo.jpg' }],
+  }), /artwork/i);
+});

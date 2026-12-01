@@ -7,6 +7,24 @@ export function editableCopy(template) {
   return { ...validateTemplate(template), id: newTemplate().id };
 }
 
+export function exportBundle(templates) {
+  return {
+    kind: 'paperbatch-bundle',
+    version: 1,
+    templates: templates.map(validateTemplate),
+  };
+}
+
+export function parseImportPayload(json) {
+  if (json?.kind === 'paperbatch-bundle' && json.version === 1 && Array.isArray(json.templates) && json.templates.length) {
+    return { kind: 'bundle', templates: json.templates.map(editableCopy) };
+  }
+  if (json?.kind === 'paperbatch-fill' && json.version === 1) {
+    return { kind: 'fill', template: validateTemplate(json.template) };
+  }
+  return { kind: 'editable', template: editableCopy(json) };
+}
+
 export function encodeLink(template, location) {
   if (template.background) throw new Error('Use an editable template file to share uploaded artwork.');
   const bytes = new TextEncoder().encode(JSON.stringify(validateTemplate(template)));

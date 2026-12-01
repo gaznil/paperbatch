@@ -85,3 +85,35 @@ test('Excel imports the selected worksheet and leaves empty cells available for 
   const secondSheet = await readDataFile(file, 'Second');
   assert.deepEqual(mapRows(secondSheet, { name: 0, course: 1 }), [{ name: 'Example Two', course: '' }]);
 });
+
+test('casual prompt paste splits names, applies shared date, and auto-increments certificate numbers', () => {
+  const fields = [
+    { id: 'name', label: 'Name' },
+    { id: 'date', label: 'Date of Issue' },
+    { id: 'cert', label: 'Certificate No.', defaultValue: 'MTC-HJM-2026-001' },
+  ];
+  const parsed = parsePasted('names: shukoor, shuhaib, dj, fuger, harry\ndate: 27/11/2026\ncert: MTC-HJM-2026-001', fields);
+  assert.equal(parsed.kind, 'records');
+  assert.deepEqual(parsed.records, [
+    { name: 'shukoor', date: '27/11/2026', cert: 'MTC-HJM-2026-001' },
+    { name: 'shuhaib', date: '27/11/2026', cert: 'MTC-HJM-2026-002' },
+    { name: 'dj', date: '27/11/2026', cert: 'MTC-HJM-2026-003' },
+    { name: 'fuger', date: '27/11/2026', cert: 'MTC-HJM-2026-004' },
+    { name: 'harry', date: '27/11/2026', cert: 'MTC-HJM-2026-005' },
+  ]);
+});
+
+test('casual order directive auto-increments from default certificate number and multi-field plain lines work', () => {
+  const fields = [
+    { id: 'name', label: 'Name' },
+    { id: 'cert', label: 'Certificate No.', defaultValue: 'MTC-HJM-2026-010' },
+  ];
+  const casual = parsePasted('names: Ali, Sara\ncertificate number add in order', fields);
+  assert.deepEqual(casual.records, [
+    { name: 'Ali', cert: 'MTC-HJM-2026-010' },
+    { name: 'Sara', cert: 'MTC-HJM-2026-011' },
+  ]);
+
+  const plain = parsePasted('Ali\nSara', fields);
+  assert.deepEqual(plain.records, [{ name: 'Ali' }, { name: 'Sara' }]);
+});
