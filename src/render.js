@@ -1,0 +1,340 @@
+import { fileStem } from './model.mjs';
+
+const renderScale = 2.5;
+const maximumCanvasPixels = 12_000_000;
+const artworkCache = new Map();
+const previewRevision = new WeakMap();
+
+function textFor(field, record) {
+  const value = !field.fixed && Object.prototype.hasOwnProperty.call(record, field.id)
+    ? record[field.id]
+    : undefined;
+  return String(value ?? field.defaultValue ?? '').trim().replace(/\s+/g, ' ');
+}
+
+function typography(field, size) {
+  const family = field.font === 'serif' ? 'Georgia, serif' : 'Arial, sans-serif';
+  return `${size}px ${family}`;
+}
+
+function fieldBounds(field) {
+  return { left: field.x, top: field.y - field.size * 0.65, width: field.width, height: field.size * 1.3 };
+}
+
+function fits(context, template, field, value) {
+  context.font = typography(field, field.size);
+  const { top, width, height } = fieldBounds(field);
+  return context.measureText(value).width <= width && top >= 0 && top + height <= template.height;
+}
+
+export function inspectRecords(template, records, canFit) {
+  return records.flatMap((record, row) => template.fields.flatMap((field) => {
+    const value = textFor(field, record);
+    if (!value && field.required && !field.fixed) {
+      return [{ row, type: 'required', message: `${field.label} is required.` }];
+    }
+    if (value && !canFit(field, value)) {
+      return [{ row, type: 'overflow', message: `${field.label} may need a smaller font or more space. Check the preview.` }];
+    }
+    return [];
+  }));
+}
+
+export function documentNames(template, records) {
+  const allocated = new Set();
+  const title = fileStem(template.title);
+  const firstField = template.fields.find(field => !field.fixed);
+  return records.map((record, row) => {
+    const defaultStem = records.length === 1 ? title : `${title}-${row + 1}`;
+    const value = firstField && textFor(firstField, record);
+    const stem = value ? fileStem(value) : defaultStem;
+    let candidate = stem;
+    let index = 2;
+    while (allocated.has(candidate.toLowerCase())) candidate = `${stem}-${index++}`;
+    allocated.add(candidate.toLowerCase());
+    return `${candidate}.pdf`;
+  });
+}
+
+export function findIssues(template, records) {
+  const context = document.createElement('canvas').getContext('2d');
+  return inspectRecords(template, records, (field, value) => fits(context, template, field, value));
+}
+
+function paintText(context, text, x, y, size, font, color, align = 'center') {
+  context.fillStyle = color;
+  context.font = `${size}px ${font}`;
+  context.textAlign = align;
+  context.textBaseline = 'middle';
+  context.fillText(text, x, y);
+}
+
+function paintCertificate(context, width, height) {
+  context.save();
+  context.scale(width / 842, height / 595);
+  context.fillStyle = '#fbf8ef';
+  context.fillRect(0, 0, 842, 595);
+  context.strokeStyle = '#8d653e';
+  context.lineWidth = 1.2;
+  context.strokeRect(32, 30, 778, 535);
+  context.lineWidth = 0.5;
+  context.strokeRect(39, 37, 764, 521);
+  context.fillStyle = '#8d653e';
+  for (const [x, y] of [[35.5, 33.5], [806.5, 33.5], [35.5, 561.5], [806.5, 561.5]]) {
+    context.save();
+    context.translate(x, y);
+    context.rotate(Math.PI / 4);
+    context.fillRect(-5, -5, 10, 10);
+    context.restore();
+  }
+  paintText(context, 'S A M P L E   S T U D I O', 421, 118, 12, 'Arial, sans-serif', '#765539');
+  paintText(context, 'Certificate', 421, 182, 60, 'Georgia, serif', '#232b24');
+  paintText(context, 'O F   C O M P L E T I O N', 421, 228, 16, 'Arial, sans-serif', '#765539');
+  paintText(context, 'This certificate is presented to', 421, 273, 15, 'Georgia, serif', '#5b6058');
+  context.beginPath();
+  context.moveTo(270, 362);
+  context.lineTo(572, 362);
+  context.stroke();
+  paintText(context, 'For completing the Sample Studio workshop.', 421, 398, 17, 'Georgia, serif', '#3d463d');
+  context.beginPath();
+  context.arc(421, 475, 22, 0, Math.PI * 2);
+  context.stroke();
+  paintText(context, '✦', 421, 475, 22, 'Georgia, serif', '#8d653e');
+  context.restore();
+}
+
+function paintBadge(context, width, height) {
+  context.fillStyle = '#f0e9dc';
+  context.fillRect(0, 0, width, height);
+  context.fillStyle = '#284335';
+  context.fillRect(0, 0, width, height * 0.22);
+  paintText(context, 'SAMPLE STUDIO', width / 2, height * 0.11, height * 0.055, 'Arial, sans-serif', '#fff', 'center');
+  context.strokeStyle = '#9e7e53';
+  context.lineWidth = 1;
+  context.strokeRect(width * 0.06, height * 0.29, width * 0.88, height * 0.63);
+}
+
+function readArtwork(source) {
+  if (!artworkCache.has(source)) {
+    if (artworkCache.size >= 3) artworkCache.delete(artworkCache.keys().next().value);
+    artworkCache.set(source, new Promise((resolve, reject) => {
+      const image = new Image();
+      image.onload = () => resolve(image);
+      image.onerror = () => {
+        artworkCache.delete(source);
+        reject(new Error('This artwork could not be read.'));
+      };
+      image.src = source;
+    }));
+  }
+  return artworkCache.get(source);
+}
+
+function paintBase(context, template, image) {
+  const { width, height } = template;
+  context.fillStyle = '#fff';
+  context.fillRect(0, 0, width, height);
+  if (image) {
+    context.drawImage(image, 0, 0, width, height);
+  } else if (template.demo === 'certificate') {
+    paintCertificate(context, width, height);
+  } else if (template.demo === 'badge') {
+    paintBadge(context, width, height);
+  }
+}
+
+function paintFields(context, template, record, { guides = false, selected = null } = {}) {
+  for (const field of template.fields) {
+    const value = textFor(field, record);
+    if (guides) {
+      const box = fieldBounds(field);
+      context.strokeStyle = selected === field.id ? '#426b55' : '#8c9a8e';
+      context.lineWidth = 1;
+      context.setLineDash(selected === field.id ? [] : [4, 3]);
+      context.strokeRect(box.left, box.top, box.width, box.height);
+      context.setLineDash([]);
+    }
+    if (!value && !guides) continue;
+    context.font = typography(field, field.size);
+    context.textAlign = field.align;
+    context.textBaseline = 'middle';
+    context.fillStyle = value ? field.color : '#66776b';
+    const offset = field.align === 'center' ? field.width / 2 : field.align === 'right' ? field.width : 0;
+    const maxWidth = field.width;
+    const text = value || field.label;
+    const measured = context.measureText(text).width;
+    if (measured > maxWidth) context.font = typography(field, field.size * maxWidth / measured);
+    context.fillText(text, field.x + offset, field.y, maxWidth);
+  }
+}
+
+function fitScale(width, height, requested = renderScale) {
+  return Math.min(requested, Math.sqrt(maximumCanvasPixels / (width * height)), 4096 / Math.max(width, height));
+}
+
+function resetCanvas(canvas, width, height, scale) {
+  canvas.width = Math.max(1, Math.round(width * scale));
+  canvas.height = Math.max(1, Math.round(height * scale));
+  const context = canvas.getContext('2d');
+  if (!context) throw new Error('This browser could not allocate a drawing surface.');
+  context.scale(canvas.width / width, canvas.height / height);
+  return context;
+}
+
+export async function drawDocument(canvas, template, record = {}, options = {}) {
+  const revision = Symbol();
+  previewRevision.set(canvas, revision);
+  const image = template.background ? await readArtwork(template.background.data) : null;
+  if (previewRevision.get(canvas) !== revision) return;
+  const { width, height } = template;
+  const context = resetCanvas(canvas, width, height, fitScale(width, height, options.scale ?? 1));
+  paintBase(context, template, image);
+  paintFields(context, template, record, options);
+}
+
+async function imageToCanvas(file) {
+  const url = URL.createObjectURL(file);
+  try {
+    const image = new Image();
+    image.src = url;
+    await image.decode();
+    if (image.naturalWidth * image.naturalHeight > 40_000_000) throw new Error('Choose an image below 40 megapixels.');
+    const pointsPerPixel = 842 / Math.max(image.naturalWidth, image.naturalHeight);
+    const width = Math.round(image.naturalWidth * pointsPerPixel);
+    const height = Math.round(image.naturalHeight * pointsPerPixel);
+    if (Math.min(width, height) < 16) throw new Error('The artwork is too narrow for a document page.');
+    const canvas = document.createElement('canvas');
+    const context = resetCanvas(canvas, width, height, fitScale(width, height));
+    context.fillStyle = '#fff';
+    context.fillRect(0, 0, width, height);
+    context.drawImage(image, 0, 0, width, height);
+    return { width, height, canvas };
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+async function pdfToCanvas(file) {
+  const [pdfjs, { default: workerUrl }] = await Promise.all([
+    import('pdfjs-dist/legacy/build/pdf.mjs'),
+    import('pdfjs-dist/legacy/build/pdf.worker.min.mjs?url'),
+  ]);
+  pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
+  const loading = pdfjs.getDocument({ data: new Uint8Array(await file.arrayBuffer()), isEvalSupported: false });
+  try {
+    const pdf = await loading.promise;
+    const page = await pdf.getPage(1);
+    const dimensions = page.getViewport({ scale: 1 });
+    const { width, height } = dimensions;
+    if (Math.min(width, height) < 16 || Math.max(width, height) > 2880) {
+      throw new Error('The PDF page measurements fall outside the supported range.');
+    }
+    const viewport = page.getViewport({ scale: fitScale(width, height) });
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.ceil(viewport.width);
+    canvas.height = Math.ceil(viewport.height);
+    await page.render({ canvas, viewport, annotationMode: pdfjs.AnnotationMode.DISABLE }).promise;
+    return { width, height, canvas };
+  } finally {
+    await loading.destroy();
+  }
+}
+
+export async function prepareArtwork(file) {
+  if (!file || file.size > 25 * 1024 * 1024) throw new Error('Choose one artwork file under 25 MB.');
+  const type = String(file.type || '').toLowerCase();
+  const name = String(file.name || '').toLowerCase();
+  const pdf = type === 'application/pdf' || (!type && name.endsWith('.pdf'));
+  const image = /^(image\/png|image\/jpeg)$/.test(type) || (!type && /\.(png|jpe?g)$/.test(name));
+  if (!pdf && !image) throw new Error('Choose a PDF, PNG, or JPEG file.');
+  const { width, height, canvas } = await (pdf ? pdfToCanvas(file) : imageToCanvas(file));
+  const jpeg = canvas.toDataURL('image/jpeg', 0.95);
+  canvas.width = 1;
+  canvas.height = 1;
+  return { width, height, background: { type: 'image/jpeg', data: jpeg }, demo: null };
+}
+
+function encodeCanvas(canvas, type, quality) {
+  return new Promise((resolve, reject) => {
+    canvas.toBlob((blob) => {
+      if (!blob) {
+        reject(new Error('The browser could not encode the document artwork.'));
+        return;
+      }
+      blob.arrayBuffer().then(resolve, reject);
+    }, type, quality);
+  });
+}
+
+function layerMetrics(template) {
+  const { width, height, fields } = template;
+  if (!fields.length) return null;
+  const boxes = fields.map(fieldBounds);
+  const margin = 6;
+  const left = Math.max(0, Math.floor(Math.min(...boxes.map(box => box.left)) - margin));
+  const top = Math.max(0, Math.floor(Math.min(...boxes.map(box => box.top)) - margin));
+  const right = Math.min(width, Math.ceil(Math.max(...boxes.map(box => box.left + box.width)) + margin));
+  const bottom = Math.min(height, Math.ceil(Math.max(...boxes.map(box => box.top + box.height)) + margin));
+  return { left, top, width: right - left, height: bottom - top };
+}
+
+async function addPage(pdf, template, base, canvas, metrics, scale, record) {
+  const { width, height } = template;
+  const page = pdf.addPage([width, height]);
+  if (base) page.drawImage(base, { x: 0, y: 0, width, height });
+  if (!metrics) return;
+  const context = resetCanvas(canvas, metrics.width, metrics.height, scale);
+  context.translate(-metrics.left, -metrics.top);
+  paintFields(context, template, record);
+  const layer = await pdf.embedPng(await encodeCanvas(canvas, 'image/png'));
+  page.drawImage(layer, { x: metrics.left, y: height - metrics.top - metrics.height, width: metrics.width, height: metrics.height });
+}
+
+export async function outputDocuments(template, records, mode, onProgress = () => {}) {
+  if (!records.length) throw new Error('Add at least one record to export.');
+  if (!['single', 'combined', 'zip'].includes(mode)) throw new Error('Choose a PDF or ZIP export.');
+  if (mode === 'single' && records.length !== 1) throw new Error('Select one record for single-PDF export.');
+  if (findIssues(template, records).some(({ type }) => type === 'required')) {
+    throw new Error('Fill the required fields before exporting.');
+  }
+  const { PDFDocument } = await import('pdf-lib');
+  const { width, height } = template;
+  const scale = fitScale(width, height);
+  const metrics = layerMetrics(template);
+  const canvas = document.createElement('canvas');
+  const title = fileStem(template.title);
+  const names = documentNames(template, records);
+  try {
+    let background = null;
+    if (template.background || template.demo) {
+      const image = template.background ? await readArtwork(template.background.data) : null;
+      paintBase(resetCanvas(canvas, width, height, scale), template, image);
+      background = await encodeCanvas(canvas, 'image/jpeg', 0.96);
+    }
+    const createPdf = async () => {
+      const pdf = await PDFDocument.create({ updateMetadata: false });
+      return { pdf, base: background ? await pdf.embedJpg(background) : null };
+    };
+    if (mode === 'zip') {
+      const { zipSync } = await import('fflate');
+      const files = Object.create(null);
+      for (const [index, record] of records.entries()) {
+        const { pdf, base } = await createPdf();
+        await addPage(pdf, template, base, canvas, metrics, scale, record);
+        files[names[index]] = await pdf.save();
+        onProgress((index + 1) / records.length);
+      }
+      return { blob: new Blob([zipSync(files, { level: 0 })], { type: 'application/zip' }), name: `${title}.zip` };
+    }
+    const { pdf, base } = await createPdf();
+    for (const [index, record] of records.entries()) {
+      await addPage(pdf, template, base, canvas, metrics, scale, record);
+      onProgress((index + 1) / records.length);
+    }
+    const name = mode === 'single' ? names[0] : `${title}-batch.pdf`;
+    return { blob: new Blob([await pdf.save()], { type: 'application/pdf' }), name };
+  } finally {
+    canvas.width = 1;
+    canvas.height = 1;
+  }
+}

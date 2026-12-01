@@ -1,0 +1,21 @@
+{
+  "name": "paperbatch",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "scripts": {
+    "dev": "vite --host 0.0.0.0",
+    "build": "vite build",
+    "preview": "vite preview --host 0.0.0.0",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "fflate": "^0.8.3",
+    "papaparse": "^5.7.1",
+    "pdf-lib": "^1.17.1",
+    "pdfjs-dist": "^6.5.438",
+    "read-excel-file": "^9.3.20",
+    "vite": "^8.4.0"
+  }
+}

@@ -1,0 +1,9 @@
+node_modules/
+dist/
+.env*
+*.pdf
+*.xlsx
+*.csv
+*.paperbatch.json
+playwright-report/
+test-results/
