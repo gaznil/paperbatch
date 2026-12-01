@@ -34,3 +34,17 @@ test('output names retain Unicode and avoid platform-reserved characters', () =>
   assert.equal(model.fileStem('CON'), 'document-CON');
   assert.equal(model.fileStem('///'), 'document');
 });
+
+test('optional bold and italic field styling round-trips without altering default fields', () => {
+  const draft = model.newTemplate({
+    fields: [
+      model.newField({ id: 'bold-italic', weight: 'bold', italic: true }),
+      model.newField({ id: 'plain', weight: 'normal', italic: false }),
+    ],
+  });
+  const validated = model.validateTemplate(draft);
+  assert.equal(validated.fields[0].weight, 'bold');
+  assert.equal(validated.fields[0].italic, true);
+  assert.equal('weight' in validated.fields[1], false);
+  assert.equal('italic' in validated.fields[1], false);
+});

@@ -14,10 +14,12 @@ function textFor(field, record) {
 
 function typography(field, size) {
   const family = field.font === 'serif' ? 'Georgia, serif' : 'Arial, sans-serif';
-  return `${size}px ${family}`;
+  const style = field.italic ? 'italic ' : '';
+  const weight = field.weight === 'bold' ? '700 ' : '';
+  return `${style}${weight}${size}px ${family}`;
 }
 
-function fieldBounds(field) {
+export function fieldBounds(field) {
   return { left: field.x, top: field.y - field.size * 0.65, width: field.width, height: field.size * 1.3 };
 }
 
@@ -143,16 +145,55 @@ function paintBase(context, template, image) {
   }
 }
 
-function paintFields(context, template, record, { guides = false, selected = null } = {}) {
+function paintFields(context, template, record, { guides = false, selected = null, snapX = false, snapY = false } = {}) {
+  if (guides && (snapX || snapY)) {
+    context.save();
+    context.strokeStyle = '#1f6b58';
+    context.lineWidth = 1;
+    context.setLineDash([4, 3]);
+    if (snapX) {
+      context.beginPath();
+      context.moveTo(template.width / 2, 0);
+      context.lineTo(template.width / 2, template.height);
+      context.stroke();
+    }
+    if (snapY) {
+      context.beginPath();
+      context.moveTo(0, template.height / 2);
+      context.lineTo(template.width, template.height / 2);
+      context.stroke();
+    }
+    context.restore();
+  }
   for (const field of template.fields) {
     const value = textFor(field, record);
+    const isSelected = selected === field.id;
     if (guides) {
       const box = fieldBounds(field);
-      context.strokeStyle = selected === field.id ? '#426b55' : '#8c9a8e';
-      context.lineWidth = 1;
-      context.setLineDash(selected === field.id ? [] : [4, 3]);
+      context.save();
+      if (isSelected) {
+        context.fillStyle = 'rgba(21, 76, 58, 0.05)';
+        context.fillRect(box.left, box.top, box.width, box.height);
+      }
+      context.strokeStyle = isSelected ? '#154c3a' : '#8c9a8e';
+      context.lineWidth = isSelected ? 1.4 : 0.9;
+      context.setLineDash(isSelected ? [] : [4, 3]);
       context.strokeRect(box.left, box.top, box.width, box.height);
       context.setLineDash([]);
+      if (isSelected) {
+        const handleSize = Math.max(5, Math.min(8, template.width * 0.01));
+        const midY = box.top + box.height / 2;
+        context.fillStyle = '#fff';
+        context.strokeStyle = '#154c3a';
+        context.lineWidth = 1.4;
+        for (const hx of [box.left, box.left + box.width]) {
+          context.beginPath();
+          context.arc(hx, midY, handleSize * 0.65, 0, Math.PI * 2);
+          context.fill();
+          context.stroke();
+        }
+      }
+      context.restore();
     }
     if (!value && !guides) continue;
     context.font = typography(field, field.size);

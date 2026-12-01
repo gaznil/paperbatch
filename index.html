@@ -3,107 +3,186 @@
   <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <meta name="theme-color" content="#f7f6f1">
+    <meta name="theme-color" content="#f5f3ec">
     <meta name="description" content="Create reusable document templates and generate PDFs from a single entry or a spreadsheet.">
-    <title>Paperbatch</title>
+    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='5' y='4' width='16' height='22' rx='3' fill='%23154c3a' transform='rotate(-8 13 15)'/%3E%3Crect x='10' y='6' width='16' height='22' rx='3' fill='%23fffefa' stroke='%23154c3a' stroke-width='2'/%3E%3Cpath d='M14 13h8M14 18h6' stroke='%23154c3a' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E">
+    <title>Paperbatch — Document Studio</title>
   </head>
   <body>
+    <div class="grain" aria-hidden="true"></div>
     <header class="topbar">
-      <a class="brand" href="./" aria-label="Paperbatch home"><span class="mark" aria-hidden="true"></span>Paperbatch</a>
-      <span class="privacy"><i aria-hidden="true"></i> Processed on this device</span>
+      <a class="brand" href="./" aria-label="Paperbatch home"><span class="mark" aria-hidden="true"></span><span>Paperbatch</span></a>
+      <span class="privacy"><i aria-hidden="true"></i> Processed locally on this device</span>
     </header>
     <main class="app">
       <header class="page-head">
-        <div>
-          <h1>Document maker</h1>
-          <p class="intro">Create a reusable design and turn a list into finished documents.</p>
+        <div class="hero-copy">
+          <span class="eyebrow">Document studio</span>
+          <h1>Design once, batch anything.</h1>
+          <p class="intro">Build reusable templates with drag-and-drop fields, then generate single PDFs or full spreadsheet batches.</p>
         </div>
         <nav class="switch" aria-label="Workspace">
           <button id="generate-tab" type="button" aria-pressed="true">Generate</button>
           <button id="design-tab" type="button" aria-pressed="false">Design</button>
         </nav>
       </header>
-      <section class="toolbar" aria-label="Template">
-        <div class="template-picker">
-          <label for="library">Template</label>
-          <select id="library"></select>
-          <strong id="shared-title" hidden></strong>
-        </div>
-        <div class="actions">
-          <button id="new-template" class="button plain" type="button">New template</button>
-          <button id="import-template" class="button plain" type="button">Import template</button>
-          <button id="share" class="button" type="button">Share template</button>
+
+      <section class="toolbar-shell" aria-label="Template">
+        <div class="toolbar">
+          <div class="template-picker">
+            <label for="library">Template</label>
+            <select id="library"></select>
+            <strong id="shared-title" hidden></strong>
+          </div>
+          <div class="actions">
+            <button id="new-template" class="button plain" type="button">New template</button>
+            <button id="import-template" class="button plain" type="button">Import template</button>
+            <button id="share" class="button" type="button">Share template</button>
+          </div>
         </div>
       </section>
+
       <div class="workspace">
-        <section class="stage" aria-label="Document preview">
-          <div class="stage-head">
-            <div><h2>Preview</h2><p id="document-size"></p></div>
-            <div class="pager" id="pager" hidden>
-              <button id="prev" type="button" aria-label="Previous record">‹</button>
-              <span id="page-count"></span>
-              <button id="next" type="button" aria-label="Next record">›</button>
+        <div class="bezel stage-bezel">
+          <section class="stage" aria-label="Document preview">
+            <div class="stage-head">
+              <div>
+                <h2>Preview</h2>
+                <p id="document-size"></p>
+              </div>
+              <div class="stage-controls">
+                <div class="zoom-group" role="group" aria-label="Preview zoom">
+                  <button type="button" data-zoom="fit" aria-pressed="true">Fit</button>
+                  <button type="button" data-zoom="0.75" aria-pressed="false">75%</button>
+                  <button type="button" data-zoom="1" aria-pressed="false">100%</button>
+                  <button type="button" data-zoom="1.25" aria-pressed="false">125%</button>
+                </div>
+                <div class="pager" id="pager" hidden>
+                  <button id="prev" type="button" aria-label="Previous record">‹</button>
+                  <span id="page-count"></span>
+                  <button id="next" type="button" aria-label="Next record">›</button>
+                </div>
+              </div>
             </div>
-          </div>
-          <div class="drawing"><canvas id="paper" role="img" aria-label="Document preview"></canvas></div>
-          <div class="stage-foot" id="preview-note">Your document preview appears here.</div>
-        </section>
-        <section class="panel" id="generate-panel" aria-labelledby="generate-heading">
-          <h2 id="generate-heading">Add your data</h2>
-          <p class="muted">Fill in one copy or make a whole batch.</p>
-          <div class="input-tabs" aria-label="Data source">
-            <button type="button" data-input="single" aria-pressed="true">Single entry</button>
-            <button type="button" data-input="paste" aria-pressed="false">Paste list</button>
-            <button type="button" data-input="file" aria-pressed="false">Spreadsheet</button>
-          </div>
-          <div id="data-single"></div>
-          <div id="data-paste" hidden>
-            <label for="paste">Names or table</label>
-            <textarea id="paste" spellcheck="false" rows="5"></textarea>
-            <div class="panel-row"><small id="paste-help"></small><button id="sample" class="text-button" type="button">Try sample</button></div>
-          </div>
-          <div id="data-file" hidden>
-            <button class="drop" id="pick-data" type="button"><strong>Choose a spreadsheet</strong><span>CSV, TSV, or Excel</span></button>
-            <p class="muted" id="file-name"></p>
-          </div>
-          <div id="mapping" hidden></div>
-          <div id="issues" class="issue" role="status" hidden></div>
-          <div class="export">
-            <label for="output-type">Download format</label>
-            <select id="output-type"><option value="single">Single PDF</option><option value="combined">Combined PDF</option><option value="zip">ZIP of individual PDFs</option></select>
-            <button id="download" class="button primary" type="button" disabled>Download PDF</button>
-            <p id="record-count" class="muted"></p>
-          </div>
-        </section>
-        <section class="panel" id="design-panel" aria-labelledby="design-heading" hidden>
-          <h2 id="design-heading">Edit template</h2>
-          <p class="muted">Place the fields that change on each copy.</p>
-          <label for="title">Template name</label><input id="title" type="text" maxlength="100">
-          <div class="panel-row artwork-row">
-            <button id="pick-art" class="button" type="button">Upload artwork</button>
-            <button id="clear-art" class="text-button" type="button">Remove artwork</button>
-          </div>
-          <small class="muted">PNG, JPEG, or the first page of a PDF.</small>
-          <div class="panel-row fields-heading"><h3>Fields and text</h3><div class="actions"><button id="add-text" class="text-button" type="button">+ Fixed text</button><button id="add-field" class="text-button" type="button">+ Field</button></div></div>
-          <div id="fields" class="field-list"></div>
-          <div id="field-editor"></div>
-        </section>
+            <div class="drawing" id="canvas-stage">
+              <div class="paper-wrap">
+                <canvas id="paper" role="img" aria-label="Document preview"></canvas>
+              </div>
+              <div class="drop-cue" id="art-drop-cue" hidden>Drop PNG, JPEG, or PDF artwork</div>
+            </div>
+            <div class="stage-foot">
+              <span id="preview-note">Your document preview appears here.</span>
+              <span class="kbd-hint" id="design-hint" hidden>Drag to move · Drag edges to resize · Arrow keys nudge</span>
+            </div>
+          </section>
+        </div>
+
+        <div class="bezel panel-bezel">
+          <section class="panel" id="generate-panel" aria-labelledby="generate-heading">
+            <h2 id="generate-heading">Add your data</h2>
+            <p class="muted">Fill in one copy or generate an entire batch.</p>
+            <div class="input-tabs" aria-label="Data source">
+              <button type="button" data-input="single" aria-pressed="true">Single entry</button>
+              <button type="button" data-input="paste" aria-pressed="false">Paste list</button>
+              <button type="button" data-input="file" aria-pressed="false">Spreadsheet</button>
+            </div>
+            <div id="data-single" class="tab-view"></div>
+            <div id="data-paste" class="tab-view" hidden>
+              <label for="paste">Names or table</label>
+              <textarea id="paste" spellcheck="false" rows="5"></textarea>
+              <div class="panel-row"><small id="paste-help"></small><button id="sample" class="text-button" type="button">Try sample</button></div>
+            </div>
+            <div id="data-file" class="tab-view" hidden>
+              <button class="drop" id="pick-data" type="button">
+                <strong>Choose or drop a spreadsheet</strong>
+                <span>CSV, TSV, or Excel (.xlsx)</span>
+              </button>
+              <p class="muted" id="file-name"></p>
+            </div>
+            <div id="mapping" hidden></div>
+            <div id="issues" class="issue" role="status" hidden></div>
+            <div class="export">
+              <label for="output-type">Download format</label>
+              <select id="output-type">
+                <option value="single">Single PDF</option>
+                <option value="combined">Combined PDF</option>
+                <option value="zip">ZIP of individual PDFs</option>
+              </select>
+              <button id="download" class="button primary" type="button" disabled>Download PDF</button>
+              <p id="record-count" class="muted"></p>
+            </div>
+          </section>
+
+          <section class="panel" id="design-panel" aria-labelledby="design-heading" hidden>
+            <div class="panel-row design-top">
+              <div>
+                <h2 id="design-heading">Edit template</h2>
+                <p class="muted">Drag fields on the page or fine-tune below.</p>
+              </div>
+              <div class="history-btns">
+                <button id="undo-btn" class="icon-btn" type="button" title="Undo (Ctrl+Z)" aria-label="Undo" disabled>↶</button>
+                <button id="redo-btn" class="icon-btn" type="button" title="Redo (Ctrl+Shift+Z)" aria-label="Redo" disabled>↷</button>
+              </div>
+            </div>
+
+            <div class="design-meta-grid">
+              <label for="title">Template name<input id="title" type="text" maxlength="100"></label>
+              <label for="page-size">Page size
+                <select id="page-size">
+                  <option value="792x612">US Letter Landscape (792 × 612)</option>
+                  <option value="612x792">US Letter Portrait (612 × 792)</option>
+                  <option value="842x595">A4 Landscape (842 × 595)</option>
+                  <option value="595x842">A4 Portrait (595 × 842)</option>
+                  <option value="288x216">Event Badge (288 × 216)</option>
+                  <option value="custom">Custom / Artwork size</option>
+                </select>
+              </label>
+            </div>
+
+            <div class="panel-row artwork-row">
+              <button id="pick-art" class="button" type="button">Upload artwork</button>
+              <button id="clear-art" class="text-button" type="button">Remove artwork</button>
+              <button id="delete-template" class="text-button remove" type="button" hidden>Delete template</button>
+            </div>
+            <small class="muted">PNG, JPEG, or first page of a PDF — or drop onto the preview.</small>
+
+            <div class="panel-row fields-heading">
+              <h3>Fields and text</h3>
+              <div class="actions">
+                <button id="add-text" class="text-button" type="button">+ Fixed text</button>
+                <button id="add-field" class="text-button" type="button">+ Field</button>
+              </div>
+            </div>
+            <div id="fields" class="field-list"></div>
+            <div id="field-editor"></div>
+          </section>
+        </div>
       </div>
       <p id="status" class="status" role="status"></p>
     </main>
+
     <dialog id="share-dialog">
       <form method="dialog"><button class="close" aria-label="Close share options">×</button></form>
       <h2>Share template</h2>
       <p>Share the layout and field settings. Entries and spreadsheets stay on this device.</p>
-      <button id="export-template" class="button primary" type="button">Download editable template</button>
-      <p class="muted">Template files include the artwork. Share only with people you trust.</p>
-      <button id="export-fill" class="button" type="button">Download fill-only template</button>
-      <p class="muted">The file opens in Generate view. It includes the artwork and can be forwarded.</p>
-      <button id="make-link" class="button" type="button">Create fill-only link</button>
-      <p class="muted">Anyone with this link can access the design. Use it for public artwork only.</p>
-      <div id="share-link-box" hidden><label for="share-link">Fill-only link</label><input id="share-link" type="url" readonly><button id="copy-link" class="text-button" type="button">Copy link</button></div>
+      <div class="dialog-stack">
+        <button id="export-template" class="button primary" type="button">Download editable template</button>
+        <p class="muted">Template files include the artwork. Share only with people you trust.</p>
+        <button id="export-fill" class="button" type="button">Download fill-only template</button>
+        <p class="muted">The file opens in Generate view. It includes the artwork and can be forwarded.</p>
+        <button id="make-link" class="button" type="button">Create fill-only link</button>
+        <p class="muted">Anyone with this link can access the design. Use it for public artwork only.</p>
+      </div>
+      <div id="share-link-box" hidden>
+        <label for="share-link">Fill-only link</label>
+        <div class="copy-row">
+          <input id="share-link" type="url" readonly>
+          <button id="copy-link" class="button" type="button">Copy link</button>
+        </div>
+      </div>
       <p id="share-status" role="status"></p>
     </dialog>
+
     <input type="file" id="template-file" accept=".json,application/json" hidden>
     <input type="file" id="data-file-input" accept=".csv,.tsv,.xlsx" hidden>
     <input type="file" id="art-file" accept=".pdf,.png,.jpg,.jpeg,application/pdf,image/png,image/jpeg" hidden>

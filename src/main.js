@@ -2,7 +2,7 @@ import './style.css';
 import { demos, fileStem, newField, newTemplate, validateTemplate } from './model.mjs';
 import { autoMap, mapRows, parsePasted, readDataFile } from './data.mjs';
 import { decodeLink, editableCopy, encodeLink } from './share.mjs';
-import { drawDocument, findIssues, outputDocuments, prepareArtwork } from './render.js';
+import { drawDocument, fieldBounds, findIssues, outputDocuments, prepareArtwork } from './render.js';
 
 const $ = id => document.getElementById(id);
 const storageKey = 'paperbatch-templates-v1';
@@ -10,6 +10,8 @@ const inputs = ['single', 'paste', 'file'];
 const maxFile = 25 * 1024 * 1024;
 const drafts = new Map();
 const mappings = new Map();
+const undoStack = [];
+const redoStack = [];
 let single = Object.create(null);
 let templates = loadLibrary();
 let template = templates[0];
@@ -26,6 +28,12 @@ let inputError = '';
 let saving = false;
 let previewSequence = 0;
 let noticeTimer;
+let deleteTimer;
+let confirmDelete = false;
+let dragState = null;
+let dragRaf = 0;
+let snapGuides = { snapX: false, snapY: false };
+let zoomMode = 'fit';
 
 function notice(message, sticky = false) {
   $('status').textContent = message;
@@ -53,10 +61,53 @@ function persist() {
   }
 }
 
-function saveTemplate(next) {
-  template = validateTemplate(next);
+function updateHistoryButtons() {
+  $('undo-btn').disabled = undoStack.length === 0;
+  $('redo-btn').disabled = redoStack.length === 0;
+}
+
+function pushHistory(snapshot = template) {
+  undoStack.push(structuredClone(snapshot));
+  if (undoStack.length > 40) undoStack.shift();
+  redoStack.length = 0;
+  updateHistoryButtons();
+}
+
+function applySnapshot(snapshot) {
+  template = validateTemplate(snapshot);
   templates = templates.map(item => item.id === template.id ? template : item);
+  if (!template.fields.some(f => f.id === activeField)) {
+    activeField = template.fields[0]?.id ?? null;
+  }
   persist();
+  renderLibrary();
+  renderDesign();
+  updatePreview();
+}
+
+function undo() {
+  if (!undoStack.length || shared || mode !== 'design') return;
+  redoStack.push(structuredClone(template));
+  applySnapshot(undoStack.pop());
+  updateHistoryButtons();
+  notice('Undid last change.');
+}
+
+function redo() {
+  if (!redoStack.length || shared || mode !== 'design') return;
+  undoStack.push(structuredClone(template));
+  applySnapshot(redoStack.pop());
+  updateHistoryButtons();
+  notice('Redid change.');
+}
+
+function saveTemplate(next, { recordHistory = true, persistNow = true } = {}) {
+  const prev = template;
+  const validated = validateTemplate(next);
+  if (recordHistory) pushHistory(prev);
+  template = validated;
+  templates = templates.map(item => item.id === template.id ? template : item);
+  if (persistNow) persist();
 }
 
 function option(value, label, selected) {
@@ -106,6 +157,13 @@ function clearInputs() {
   $('output-type').value = 'single';
 }
 
+function resetDeleteConfirm() {
+  confirmDelete = false;
+  clearTimeout(deleteTimer);
+  const btn = $('delete-template');
+  if (btn) btn.textContent = 'Delete template';
+}
+
 function openTemplate(next, nextMode = mode) {
   if (!shared && next.id !== template.id) {
     drafts.set(template.id, {
@@ -114,6 +172,10 @@ function openTemplate(next, nextMode = mode) {
       output: $('output-type').value, selectedRecord,
     });
   }
+  undoStack.length = 0;
+  redoStack.length = 0;
+  updateHistoryButtons();
+  resetDeleteConfirm();
   template = next;
   activeField = next.fields[0]?.id ?? null;
   clearInputs();
@@ -140,6 +202,7 @@ function showMode(next) {
   mode = shared ? 'generate' : next;
   $('generate-panel').hidden = mode !== 'generate';
   $('design-panel').hidden = mode !== 'design';
+  $('design-hint').hidden = mode !== 'design';
   $('generate-tab').setAttribute('aria-pressed', String(mode === 'generate'));
   $('design-tab').setAttribute('aria-pressed', String(mode === 'design'));
   if (mode === 'generate') renderSingle();
@@ -262,12 +325,19 @@ function updatePreview() {
     ? Object.fromEntries(template.fields.map(field => [field.id, field.defaultValue || (field.label === 'Name' ? 'Avery Morgan' : field.label)]))
     : records[selectedRecord] ?? {};
   $('document-size').textContent = `${Math.round(template.width)} × ${Math.round(template.height)} pt`;
-  $('preview-note').textContent = isDesign ? 'Select a field, then tap the page to move it.'
+  $('preview-note').textContent = isDesign ? 'Select or drag a field on the page.'
     : blank && template.demo ? 'Fictional sample preview' : records.length ? 'Preview of the current document' : 'Add data to preview a document.';
-  $('paper').classList.toggle('placing', isDesign && !!activeField);
+  $('paper').classList.toggle('placing', isDesign && !!activeField && !dragState);
   const canvas = document.createElement('canvas');
-  const scale = Math.min(2, 1400 / Math.max(template.width, template.height));
-  drawDocument(canvas, template, isDesign ? {} : record, { scale, guides: isDesign, selected: activeField })
+  const dpr = Math.min(2.5, window.devicePixelRatio || 1);
+  const scale = Math.min(2.5, (1200 * dpr) / Math.max(template.width, template.height));
+  drawDocument(canvas, template, isDesign ? {} : record, {
+    scale,
+    guides: isDesign,
+    selected: activeField,
+    snapX: isDesign && snapGuides.snapX,
+    snapY: isDesign && snapGuides.snapY,
+  })
     .then(() => {
       if (sequence !== previewSequence) return;
       const paper = $('paper');
@@ -281,12 +351,12 @@ function updatePreview() {
     });
 }
 
-function editField(values, refresh = false) {
+function editField(values, { refresh = false, recordHistory = true, persistNow = true } = {}) {
   try {
     saveTemplate({
       ...template,
       fields: template.fields.map(field => field.id === activeField ? { ...field, ...values } : field),
-    });
+    }, { recordHistory, persistNow });
     if (refresh) renderDesign();
     updatePreview();
   } catch (error) {
@@ -295,9 +365,18 @@ function editField(values, refresh = false) {
   }
 }
 
+function syncPageSizeSelect() {
+  const key = `${Math.round(template.width)}x${Math.round(template.height)}`;
+  const select = $('page-size');
+  const hasPreset = Array.from(select.options).some(opt => opt.value === key);
+  select.value = hasPreset ? key : 'custom';
+}
+
 function renderDesign() {
   $('title').value = template.title;
+  syncPageSizeSelect();
   $('clear-art').hidden = !template.background && !template.demo;
+  $('delete-template').hidden = shared || templates.length <= 1;
   $('add-field').disabled = template.fields.length >= 100;
   $('add-text').disabled = template.fields.length >= 100;
   $('fields').replaceChildren(...template.fields.map(field => {
@@ -316,18 +395,71 @@ function renderDesign() {
   editor.replaceChildren();
   const field = template.fields.find(item => item.id === activeField);
   if (!field) return;
+
+  const styleBar = document.createElement('div');
+  styleBar.className = 'style-toggles';
+  const chipRow = document.createElement('div');
+  chipRow.className = 'toggle-chip-row';
+
+  const boldBtn = document.createElement('button');
+  boldBtn.type = 'button';
+  boldBtn.className = 'chip-btn';
+  boldBtn.textContent = 'Bold';
+  boldBtn.setAttribute('aria-pressed', String(field.weight === 'bold'));
+  boldBtn.addEventListener('click', () => editField({ weight: field.weight === 'bold' ? undefined : 'bold' }, { refresh: true }));
+
+  const italicBtn = document.createElement('button');
+  italicBtn.type = 'button';
+  italicBtn.className = 'chip-btn';
+  italicBtn.textContent = 'Italic';
+  italicBtn.setAttribute('aria-pressed', String(field.italic === true));
+  italicBtn.addEventListener('click', () => editField({ italic: field.italic ? undefined : true }, { refresh: true }));
+
+  const centerBtn = document.createElement('button');
+  centerBtn.type = 'button';
+  centerBtn.className = 'chip-btn';
+  centerBtn.textContent = 'Center H';
+  centerBtn.addEventListener('click', () => {
+    editField({ x: Math.max(0, Math.round((template.width - field.width) / 2)) }, { refresh: true });
+  });
+
+  chipRow.append(boldBtn, italicBtn, centerBtn);
+  styleBar.append(chipRow);
+
   const grid = document.createElement('div');
   grid.className = 'field-grid';
   grid.append(
-    control('Left position (pt)', 'number', field.x, x => editField({ x }, true), { min: 0, max: template.width - field.width, step: 'any' }),
-    control('Vertical center (pt)', 'number', field.y, y => editField({ y }, true), { min: 0, max: template.height, step: 'any' }),
-    control('Field width (pt)', 'number', field.width, width => editField({ width }, true), { min: 1, max: template.width - field.x, step: 'any' }),
-    control('Text size (pt)', 'number', field.size, size => editField({ size }, true), { min: 4, max: 240, step: 'any' }),
+    control('Left position (pt)', 'number', Math.round(field.x), x => editField({ x }, { refresh: true }), { min: 0, max: Math.max(0, Math.round(template.width - field.width)), step: 'any' }),
+    control('Vertical center (pt)', 'number', Math.round(field.y), y => editField({ y }, { refresh: true }), { min: 0, max: Math.round(template.height), step: 'any' }),
+    control('Field width (pt)', 'number', Math.round(field.width), width => editField({ width }, { refresh: true }), { min: 1, max: Math.max(1, Math.round(template.width - field.x)), step: 'any' }),
+    control('Text size (pt)', 'number', Math.round(field.size), size => editField({ size }, { refresh: true }), { min: 4, max: 240, step: 'any' }),
     selectControl('Alignment', [['left', 'Left'], ['center', 'Center'], ['right', 'Right']], field.align, align => editField({ align })),
     selectControl('Typeface', [['serif', 'Serif'], ['sans', 'Sans serif']], field.font, font => editField({ font })),
     control('Text color', 'color', field.color, color => editField({ color })),
   );
   if (!field.fixed) grid.append(control('Required', 'checkbox', field.required, required => editField({ required })));
+
+  const footerActions = document.createElement('div');
+  footerActions.className = 'field-footer-actions';
+
+  const duplicateBtn = document.createElement('button');
+  duplicateBtn.type = 'button';
+  duplicateBtn.className = 'text-button';
+  duplicateBtn.textContent = 'Duplicate field';
+  duplicateBtn.disabled = template.fields.length >= 100;
+  duplicateBtn.addEventListener('click', () => {
+    const copy = newField({
+      ...field,
+      id: newField().id,
+      label: `${field.label} copy`.slice(0, 100),
+      y: Math.min(template.height, Math.round(field.y + Math.max(18, field.size * 0.9))),
+    });
+    activeField = copy.id;
+    saveTemplate({ ...template, fields: [...template.fields, copy] });
+    renderDesign();
+    updatePreview();
+  });
+
   const remove = document.createElement('button');
   remove.type = 'button';
   remove.className = 'text-button remove';
@@ -338,15 +470,20 @@ function renderDesign() {
     renderDesign();
     updatePreview();
   });
+
+  footerActions.append(duplicateBtn, remove);
+
   editor.append(
     control('Field label', 'text', field.label, (label) => {
       if (!label.trim()) return;
-      editField({ label });
+      editField({ label }, { recordHistory: false });
       const current = $('fields').querySelector('[aria-pressed="true"]');
       if (current) current.textContent = label;
     }, { maxLength: 100 }),
-    control(field.fixed ? 'Text' : 'Default value', 'text', field.defaultValue, defaultValue => editField({ defaultValue }), { maxLength: 1000 }),
-    grid, remove,
+    control(field.fixed ? 'Text' : 'Default value', 'text', field.defaultValue, defaultValue => editField({ defaultValue }, { recordHistory: false }), { maxLength: 1000 }),
+    styleBar,
+    grid,
+    footerActions,
   );
 }
 
@@ -375,6 +512,309 @@ function connectFile(button, input, handler, limit = maxFile) {
     }
   });
 }
+
+async function handleArtworkFile(file) {
+  if (!file) return;
+  if (file.size > maxFile) throw new Error('This file is too large. Use a smaller file.');
+  const original = template.id;
+  notice('Preparing artwork…');
+  const artwork = await prepareArtwork(file);
+  if (template.id !== original) return;
+  const scaleX = artwork.width / template.width;
+  const scaleY = artwork.height / template.height;
+  const fields = template.fields.map(field => ({
+    ...field,
+    x: Math.min(artwork.width - 1, field.x * scaleX),
+    y: Math.min(artwork.height, field.y * scaleY),
+    width: Math.min(artwork.width - Math.min(artwork.width - 1, field.x * scaleX), Math.max(1, field.width * scaleX)),
+    size: Math.max(4, Math.min(240, field.size * Math.min(scaleX, scaleY))),
+  }));
+  saveTemplate({ ...template, ...artwork, fields });
+  renderDesign();
+  updatePreview();
+  notice('Artwork added.');
+}
+
+async function handleSpreadsheetFile(file) {
+  if (!file) return;
+  if (file.size > 10 * 1024 * 1024) throw new Error('This file is too large. Use a smaller file.');
+  const parsed = await readDataFile(file);
+  importTable = parsed;
+  $('file-name').textContent = file.name;
+  showInput('file');
+  notice(`Loaded ${parsed.rows.length} rows from ${file.name}.`);
+}
+
+function canvasPoint(event) {
+  const box = $('paper').getBoundingClientRect();
+  return {
+    ptX: ((event.clientX - box.left) / box.width) * template.width,
+    ptY: ((event.clientY - box.top) / box.height) * template.height,
+    ptPerPx: template.width / box.width,
+  };
+}
+
+function hitTestCanvas(ptX, ptY, ptPerPx) {
+  const handleTol = Math.max(8, 10 * ptPerPx);
+  const selected = template.fields.find(f => f.id === activeField);
+  if (selected) {
+    const box = fieldBounds(selected);
+    const inY = ptY >= box.top - handleTol * 0.5 && ptY <= box.top + box.height + handleTol * 0.5;
+    if (inY && Math.abs(ptX - box.left) <= handleTol) return { kind: 'resize-left', field: selected };
+    if (inY && Math.abs(ptX - (box.left + box.width)) <= handleTol) return { kind: 'resize-right', field: selected };
+  }
+  const pad = Math.max(4, 4 * ptPerPx);
+  for (let i = template.fields.length - 1; i >= 0; i--) {
+    const f = template.fields[i];
+    const box = fieldBounds(f);
+    if (ptX >= box.left - pad && ptX <= box.left + box.width + pad && ptY >= box.top - pad && ptY <= box.top + box.height + pad) {
+      return { kind: 'move', field: f };
+    }
+  }
+  return null;
+}
+
+$('paper').addEventListener('pointerdown', event => {
+  if (mode !== 'design' || event.button !== 0) return;
+  const { ptX, ptY, ptPerPx } = canvasPoint(event);
+  const hit = hitTestCanvas(ptX, ptY, ptPerPx);
+  if (!hit) {
+    if (!activeField) return;
+    const field = template.fields.find(item => item.id === activeField);
+    if (!field) return;
+    editField({
+      x: Math.max(0, Math.min(template.width - field.width, Math.round(ptX - field.width / 2))),
+      y: Math.max(0, Math.min(template.height, Math.round(ptY))),
+    }, { refresh: true });
+    return;
+  }
+  event.preventDefault();
+  $('paper').setPointerCapture(event.pointerId);
+  if (hit.field.id !== activeField) {
+    activeField = hit.field.id;
+    renderDesign();
+  }
+  dragState = {
+    pointerId: event.pointerId,
+    kind: hit.kind,
+    fieldId: hit.field.id,
+    startPtX: ptX,
+    startPtY: ptY,
+    origX: hit.field.x,
+    origY: hit.field.y,
+    origWidth: hit.field.width,
+    snapshot: structuredClone(template),
+    moved: false,
+  };
+  $('paper').classList.add('grabbing');
+});
+
+$('paper').addEventListener('pointermove', event => {
+  if (mode !== 'design') return;
+  const { ptX, ptY, ptPerPx } = canvasPoint(event);
+  if (!dragState) {
+    const hit = hitTestCanvas(ptX, ptY, ptPerPx);
+    $('paper').classList.toggle('can-resize', hit?.kind === 'resize-left' || hit?.kind === 'resize-right');
+    $('paper').classList.toggle('can-grab', hit?.kind === 'move');
+    return;
+  }
+  if (event.pointerId !== dragState.pointerId) return;
+  const dx = ptX - dragState.startPtX;
+  const dy = ptY - dragState.startPtY;
+  if (Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5) dragState.moved = true;
+
+  let next = {};
+  snapGuides = { snapX: false, snapY: false };
+  if (dragState.kind === 'move') {
+    let nx = Math.max(0, Math.min(template.width - dragState.origWidth, dragState.origX + dx));
+    let ny = Math.max(0, Math.min(template.height, dragState.origY + dy));
+    const centerX = nx + dragState.origWidth / 2;
+    if (Math.abs(centerX - template.width / 2) <= 5) {
+      nx = Math.max(0, Math.min(template.width - dragState.origWidth, template.width / 2 - dragState.origWidth / 2));
+      snapGuides.snapX = true;
+    }
+    if (Math.abs(ny - template.height / 2) <= 5) {
+      ny = template.height / 2;
+      snapGuides.snapY = true;
+    }
+    next = { x: Math.round(nx), y: Math.round(ny) };
+  } else if (dragState.kind === 'resize-right') {
+    const nw = Math.max(24, Math.min(template.width - dragState.origX, dragState.origWidth + dx));
+    next = { width: Math.round(nw) };
+  } else if (dragState.kind === 'resize-left') {
+    const right = dragState.origX + dragState.origWidth;
+    const nx = Math.max(0, Math.min(right - 24, dragState.origX + dx));
+    const nw = right - nx;
+    next = { x: Math.round(nx), width: Math.round(nw) };
+  }
+
+  template = validateTemplate({
+    ...template,
+    fields: template.fields.map(f => f.id === dragState.fieldId ? { ...f, ...next } : f),
+  });
+  templates = templates.map(item => item.id === template.id ? template : item);
+  if (!dragRaf) {
+    dragRaf = requestAnimationFrame(() => {
+      dragRaf = 0;
+      updatePreview();
+    });
+  }
+});
+
+function finishDrag(event) {
+  if (!dragState || (event && event.pointerId !== dragState.pointerId)) return;
+  const wasMoved = dragState.moved;
+  const before = dragState.snapshot;
+  dragState = null;
+  snapGuides = { snapX: false, snapY: false };
+  $('paper').classList.remove('grabbing');
+  if (wasMoved) {
+    pushHistory(before);
+    persist();
+    renderDesign();
+  }
+  updatePreview();
+}
+
+$('paper').addEventListener('pointerup', finishDrag);
+$('paper').addEventListener('pointercancel', finishDrag);
+
+window.addEventListener('keydown', event => {
+  if (mode !== 'design' || shared) return;
+  const tag = document.activeElement?.tagName;
+  const editingText = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'z' && !editingText) {
+    event.preventDefault();
+    if (event.shiftKey) redo();
+    else undo();
+    return;
+  }
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'y' && !editingText) {
+    event.preventDefault();
+    redo();
+    return;
+  }
+  if (editingText || !activeField) return;
+  const field = template.fields.find(f => f.id === activeField);
+  if (!field) return;
+  const step = event.shiftKey ? 10 : 1;
+  if (event.key === 'ArrowLeft') {
+    event.preventDefault();
+    editField({ x: Math.max(0, Math.round(field.x - step)) }, { refresh: true });
+  } else if (event.key === 'ArrowRight') {
+    event.preventDefault();
+    editField({ x: Math.min(Math.round(template.width - field.width), Math.round(field.x + step)) }, { refresh: true });
+  } else if (event.key === 'ArrowUp') {
+    event.preventDefault();
+    editField({ y: Math.max(0, Math.round(field.y - step)) }, { refresh: true });
+  } else if (event.key === 'ArrowDown') {
+    event.preventDefault();
+    editField({ y: Math.min(Math.round(template.height), Math.round(field.y + step)) }, { refresh: true });
+  }
+});
+
+for (const btn of document.querySelectorAll('[data-zoom]')) {
+  btn.addEventListener('click', () => {
+    zoomMode = btn.dataset.zoom;
+    for (const other of document.querySelectorAll('[data-zoom]')) {
+      other.setAttribute('aria-pressed', String(other === btn));
+    }
+    const scale = zoomMode === 'fit' ? '1' : zoomMode;
+    $('paper').style.setProperty('--zoom-scale', scale);
+  });
+}
+
+$('undo-btn').addEventListener('click', undo);
+$('redo-btn').addEventListener('click', redo);
+
+$('page-size').addEventListener('change', () => {
+  const val = $('page-size').value;
+  if (val === 'custom') return;
+  const [w, h] = val.split('x').map(Number);
+  if (!w || !h) return;
+  const scaleX = w / template.width;
+  const scaleY = h / template.height;
+  const fields = template.fields.map(field => {
+    const nx = Math.max(0, Math.min(w - 1, Math.round(field.x * scaleX)));
+    const nw = Math.max(1, Math.min(w - nx, Math.round(field.width * scaleX)));
+    return {
+      ...field,
+      x: nx,
+      y: Math.max(0, Math.min(h, Math.round(field.y * scaleY))),
+      width: nw,
+      size: Math.max(4, Math.min(240, Math.round(field.size * Math.min(scaleX, scaleY)))),
+    };
+  });
+  saveTemplate({ ...template, width: w, height: h, fields });
+  renderDesign();
+  updatePreview();
+});
+
+$('delete-template').addEventListener('click', () => {
+  if (templates.length <= 1) return;
+  if (!confirmDelete) {
+    confirmDelete = true;
+    $('delete-template').textContent = 'Click again to delete';
+    deleteTimer = setTimeout(resetDeleteConfirm, 3200);
+    return;
+  }
+  resetDeleteConfirm();
+  templates = templates.filter(item => item.id !== template.id);
+  persist();
+  openTemplate(templates[0], 'design');
+  notice('Template deleted.');
+});
+
+// Drag & Drop files onto spreadsheet dropzone & stage
+const dropBtn = $('pick-data');
+for (const ev of ['dragenter', 'dragover']) {
+  dropBtn.addEventListener(ev, event => {
+    event.preventDefault();
+    dropBtn.classList.add('drag-over');
+  });
+}
+dropBtn.addEventListener('dragleave', () => dropBtn.classList.remove('drag-over'));
+dropBtn.addEventListener('drop', async event => {
+  event.preventDefault();
+  dropBtn.classList.remove('drag-over');
+  const file = event.dataTransfer?.files?.[0];
+  if (!file) return;
+  try {
+    await handleSpreadsheetFile(file);
+  } catch (error) {
+    notice(error.message, true);
+  }
+});
+
+const stageEl = $('canvas-stage');
+for (const ev of ['dragenter', 'dragover']) {
+  stageEl.addEventListener(ev, event => {
+    if (mode !== 'design' || shared) return;
+    event.preventDefault();
+    stageEl.classList.add('drag-over');
+    $('art-drop-cue').hidden = false;
+  });
+}
+stageEl.addEventListener('dragleave', event => {
+  if (!stageEl.contains(event.relatedTarget)) {
+    stageEl.classList.remove('drag-over');
+    $('art-drop-cue').hidden = true;
+  }
+});
+stageEl.addEventListener('drop', async event => {
+  stageEl.classList.remove('drag-over');
+  $('art-drop-cue').hidden = true;
+  if (mode !== 'design' || shared) return;
+  event.preventDefault();
+  const file = event.dataTransfer?.files?.[0];
+  if (!file) return;
+  try {
+    await handleArtworkFile(file);
+  } catch (error) {
+    notice(error.message, true);
+  }
+});
 
 $('generate-tab').addEventListener('click', () => showMode('generate'));
 $('design-tab').addEventListener('click', () => showMode('design'));
@@ -415,12 +855,7 @@ $('download').addEventListener('click', async () => {
     refreshOutput();
   }
 });
-connectFile('pick-data', 'data-file-input', async file => {
-  const parsed = await readDataFile(file);
-  importTable = parsed;
-  $('file-name').textContent = file.name;
-  showInput('file');
-}, 10 * 1024 * 1024);
+connectFile('pick-data', 'data-file-input', handleSpreadsheetFile, 10 * 1024 * 1024);
 connectFile('import-template', 'template-file', async file => {
   const json = JSON.parse(await file.text());
   if (json?.kind === 'paperbatch-fill' && json.version === 1) {
@@ -431,25 +866,7 @@ connectFile('import-template', 'template-file', async file => {
   addTemplate(editableCopy(json));
   notice('Editable template imported.');
 });
-connectFile('pick-art', 'art-file', async file => {
-  const original = template.id;
-  notice('Preparing artwork…');
-  const artwork = await prepareArtwork(file);
-  if (template.id !== original) return;
-  const scaleX = artwork.width / template.width;
-  const scaleY = artwork.height / template.height;
-  const fields = template.fields.map(field => ({
-    ...field,
-    x: Math.min(artwork.width - 1, field.x * scaleX),
-    y: Math.min(artwork.height, field.y * scaleY),
-    width: Math.min(artwork.width - Math.min(artwork.width - 1, field.x * scaleX), Math.max(1, field.width * scaleX)),
-    size: Math.max(4, Math.min(240, field.size * Math.min(scaleX, scaleY))),
-  }));
-  saveTemplate({ ...template, ...artwork, fields });
-  renderDesign();
-  updatePreview();
-  notice('Artwork added.');
-});
+connectFile('pick-art', 'art-file', handleArtworkFile);
 $('clear-art').addEventListener('click', () => {
   saveTemplate({ ...template, background: null, demo: null });
   renderDesign();
@@ -467,7 +884,7 @@ function addField(fixed) {
   const { width, height } = template;
   const field = newField({
     label: fixed ? 'Fixed text' : template.fields.some(item => !item.fixed) ? `Field ${template.fields.length + 1}` : 'Name',
-    x: width * .15, y: height * .5, width: width * .7, size: Math.max(4, Math.min(42, height * .07)),
+    x: Math.round(width * .15), y: Math.round(height * .5), width: Math.round(width * .7), size: Math.round(Math.max(4, Math.min(42, height * .07))),
     ...(fixed ? { fixed: true, required: false, defaultValue: 'Your text' } : {}),
   });
   activeField = field.id;
@@ -477,18 +894,7 @@ function addField(fixed) {
 }
 $('add-field').addEventListener('click', () => addField(false));
 $('add-text').addEventListener('click', () => addField(true));
-$('paper').addEventListener('click', event => {
-  if (!activeField || mode !== 'design') return;
-  const field = template.fields.find(item => item.id === activeField);
-  if (!field) return;
-  const box = $('paper').getBoundingClientRect();
-  const x = (event.clientX - box.left) / box.width * template.width - field.width / 2;
-  const y = (event.clientY - box.top) / box.height * template.height;
-  editField({
-    x: Math.max(0, Math.min(template.width - field.width, Math.round(x))),
-    y: Math.max(0, Math.min(template.height, Math.round(y))),
-  }, true);
-});
+
 $('share').addEventListener('click', () => {
   $('share-status').textContent = '';
   $('share-link-box').hidden = true;
@@ -535,9 +941,13 @@ function openFillOnly(linked) {
 }
 
 openTemplate(template, 'generate');
-try {
-  const linked = decodeLink(location.hash);
-  if (linked) openFillOnly(linked);
-} catch {
-  notice('This fill-only link could not be opened. You can still use a sample template.', true);
+function loadHashLink() {
+  try {
+    const linked = decodeLink(location.hash);
+    if (linked) openFillOnly(linked);
+  } catch {
+    notice('This fill-only link could not be opened. You can still use a sample template.', true);
+  }
 }
+loadHashLink();
+window.addEventListener('hashchange', loadHashLink);

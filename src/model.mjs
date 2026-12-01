@@ -97,6 +97,8 @@ export function validateTemplate(template) {
       required: field.required,
       defaultValue: string(field.defaultValue, 1000, 'field default', true),
       ...(field.fixed === true ? { fixed: true } : {}),
+      ...(field.weight === 'bold' ? { weight: 'bold' } : {}),
+      ...(field.italic === true ? { italic: true } : {}),
     };
   });
   if (new Set(fields.map(field => field.id)).size !== fields.length) {
