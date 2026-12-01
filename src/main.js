@@ -2,7 +2,7 @@ import './style.css';
 import { demos, fileStem, newField, newTemplate, validateTemplate } from './model.mjs';
 import { autoMap, incrementSequence, isSequenceField, mapRows, parsePasted, readDataFile } from './data.mjs';
 import { decodeLink, encodeLink, exportBundle, parseImportPayload } from './share.mjs';
-import { drawDocument, fieldBounds, findIssues, outputDocuments, prepareArtwork, preparePhoto } from './render.js';
+import { drawDocument, fieldBounds, findIssues, outputDocuments, outputImage, prepareArtwork, preparePhoto } from './render.js';
 
 const $ = id => document.getElementById(id);
 const storageKey = 'paperbatch-templates-v1';
@@ -21,6 +21,8 @@ let shared = false;
 let mode = 'generate';
 let source = 'single';
 let activeField = null;
+let hoveredField = null;
+let designSample = false;
 let records = [];
 let rawRecords = [];
 let selectedRecord = 0;
@@ -36,7 +38,8 @@ let deleteTimer;
 let confirmDelete = false;
 let dragState = null;
 let dragRaf = 0;
-let snapGuides = { snapX: false, snapY: false };
+let snapLines = [];
+let badgeText = '';
 let zoomMode = 'fit';
 let photoTarget = null;
 
@@ -229,6 +232,7 @@ function openTemplate(next, nextMode = mode) {
   resetDeleteConfirm();
   template = next;
   activeField = next.fields[0]?.id ?? null;
+  hoveredField = null;
   clearInputs();
   const draft = !shared && drafts.get(next.id);
   if (draft) {
@@ -258,12 +262,15 @@ function addTemplatesBundle(list) {
 
 function showMode(next) {
   mode = shared ? 'generate' : next;
-  $('generate-panel').hidden = mode !== 'generate';
-  $('design-panel').hidden = mode !== 'design';
-  $('design-hint').hidden = mode !== 'design';
-  $('generate-tab').setAttribute('aria-pressed', String(mode === 'generate'));
-  $('design-tab').setAttribute('aria-pressed', String(mode === 'design'));
-  if (mode === 'generate') renderSingle();
+  const isDesign = mode === 'design';
+  $('generate-panel').hidden = isDesign;
+  $('design-panel').hidden = !isDesign;
+  $('design-hint').hidden = !isDesign;
+  $('canvas-toolbar').hidden = !isDesign;
+  $('paper').classList.toggle('design-active', isDesign);
+  $('generate-tab').setAttribute('aria-pressed', String(!isDesign));
+  $('design-tab').setAttribute('aria-pressed', String(isDesign));
+  if (!isDesign) renderSingle();
   else renderDesign();
   updateGenerated();
 }
@@ -422,7 +429,7 @@ function renderBatchTools() {
         refreshOutput();
         updatePreview();
       },
-      { placeholder: field.defaultValue || `Apply to all rows`, maxLength: 500 }
+      { placeholder: field.defaultValue || 'Apply to all rows', maxLength: 500 }
     );
   });
   container.replaceChildren(heading, ...items);
@@ -477,8 +484,12 @@ function canWebShareFiles() {
 
 function refreshOutput() {
   const output = $('output-type');
-  output.querySelector('option[value="single"]').disabled = records.length > 1;
-  if (records.length > 1 && output.value === 'single') output.value = 'zip';
+  const multiOnlyDisabled = records.length > 1;
+  for (const opt of ['single', 'png', 'jpeg']) {
+    const el = output.querySelector(`option[value="${opt}"]`);
+    if (el) el.disabled = multiOnlyDisabled;
+  }
+  if (multiOnlyDisabled && ['single', 'png', 'jpeg'].includes(output.value)) output.value = 'zip';
   $('pager').hidden = records.length < 2 || mode !== 'generate';
   $('page-count').textContent = `${selectedRecord + 1} / ${records.length}`;
   $('prev').disabled = selectedRecord === 0;
@@ -494,29 +505,48 @@ function refreshOutput() {
   const blocked = saving || required || !records.length || Boolean(inputError);
   $('download').disabled = blocked;
   $('share-file').hidden = !canWebShareFiles() || blocked;
-  if (!saving) $('download').textContent = output.value === 'zip' ? 'Download ZIP' : 'Download PDF';
+  if (!saving) {
+    const labels = {
+      single: 'Download PDF',
+      combined: 'Download PDF',
+      zip: 'Download ZIP',
+      png: 'Download PNG',
+      jpeg: 'Download JPEG',
+    };
+    $('download').textContent = labels[output.value] ?? 'Download PDF';
+  }
+}
+
+function sampleRecordFor(tpl) {
+  return Object.fromEntries(tpl.fields.map(field => {
+    if (field.kind === 'image') return [field.id, field.defaultValue || ''];
+    return [field.id, field.defaultValue || (field.label === 'Name' ? 'Avery Morgan' : field.label)];
+  }));
 }
 
 function updatePreview() {
   const sequence = ++previewSequence;
   const isDesign = mode === 'design';
   const blank = !isDesign && (!records.length || !Object.values(records[selectedRecord] ?? {}).some(Boolean));
-  const record = blank && template.demo
-    ? Object.fromEntries(template.fields.map(field => [field.id, field.defaultValue || (field.label === 'Name' ? 'Avery Morgan' : field.label)]))
-    : records[selectedRecord] ?? {};
+  const record = isDesign
+    ? (designSample ? sampleRecordFor(template) : {})
+    : blank && template.demo
+      ? sampleRecordFor(template)
+      : records[selectedRecord] ?? {};
   $('document-size').textContent = `${Math.round(template.width)} × ${Math.round(template.height)} pt`;
-  $('preview-note').textContent = isDesign ? 'Select or drag a field on the page.'
+  $('preview-note').textContent = isDesign ? 'Drag to move, drag corners to resize, or double-click to edit.'
     : blank && template.demo ? 'Fictional sample preview' : records.length ? 'Preview of the current document' : 'Add data to preview a document.';
-  $('paper').classList.toggle('placing', isDesign && !!activeField && !dragState);
+  $('paper').classList.toggle('placing', isDesign && !!activeField && !dragState && !hoveredField);
   const canvas = document.createElement('canvas');
   const dpr = Math.min(2.5, window.devicePixelRatio || 1);
   const scale = Math.min(2.5, (1200 * dpr) / Math.max(template.width, template.height));
-  drawDocument(canvas, template, isDesign ? {} : record, {
+  drawDocument(canvas, template, record, {
     scale,
     guides: isDesign,
     selected: activeField,
-    snapX: isDesign && snapGuides.snapX,
-    snapY: isDesign && snapGuides.snapY,
+    hovered: isDesign && !dragState ? hoveredField : null,
+    snapLines: isDesign ? snapLines : [],
+    badgeText: isDesign ? badgeText : '',
   })
     .then(() => {
       if (sequence !== previewSequence) return;
@@ -545,6 +575,65 @@ function editField(values, { refresh = false, recordHistory = true, persistNow =
   }
 }
 
+function moveFieldLayer(delta) {
+  const idx = template.fields.findIndex(f => f.id === activeField);
+  if (idx < 0) return;
+  const target = idx + delta;
+  if (target < 0 || target >= template.fields.length) return;
+  const next = [...template.fields];
+  const [item] = next.splice(idx, 1);
+  next.splice(target, 0, item);
+  saveTemplate({ ...template, fields: next });
+  renderDesign();
+  updatePreview();
+}
+
+function duplicateActiveField() {
+  const field = template.fields.find(f => f.id === activeField);
+  if (!field || template.fields.length >= 100) return;
+  const isImage = field.kind === 'image';
+  const copy = newField({
+    ...field,
+    id: newField().id,
+    label: `${field.label} copy`.slice(0, 100),
+    y: Math.min(template.height - (isImage ? (field.height ?? 120) : 0), Math.round(field.y + Math.max(18, field.size * 0.9))),
+  });
+  activeField = copy.id;
+  saveTemplate({ ...template, fields: [...template.fields, copy] });
+  renderDesign();
+  updatePreview();
+}
+
+function removeActiveField() {
+  if (!activeField) return;
+  saveTemplate({ ...template, fields: template.fields.filter(item => item.id !== activeField) });
+  activeField = template.fields[0]?.id ?? null;
+  renderDesign();
+  updatePreview();
+}
+
+function syncCanvasToolbar() {
+  const field = template.fields.find(item => item.id === activeField);
+  const idx = template.fields.findIndex(item => item.id === activeField);
+  const hasField = Boolean(field);
+  const isImage = field?.kind === 'image';
+
+  $('tb-center-h').disabled = !hasField;
+  $('tb-center-v').disabled = !hasField;
+  $('tb-size-down').disabled = !hasField || isImage;
+  $('tb-size-up').disabled = !hasField || isImage;
+  $('tb-bold').disabled = !hasField || isImage;
+  $('tb-italic').disabled = !hasField || isImage;
+  $('tb-bold').setAttribute('aria-pressed', String(!isImage && field?.weight === 'bold'));
+  $('tb-italic').setAttribute('aria-pressed', String(!isImage && field?.italic === true));
+  $('tb-text-tools').hidden = isImage;
+  $('tb-layer-up').disabled = !hasField || idx >= template.fields.length - 1;
+  $('tb-layer-down').disabled = !hasField || idx <= 0;
+  $('tb-dup').disabled = !hasField || template.fields.length >= 100;
+  $('tb-del').disabled = !hasField;
+  $('design-sample-toggle').setAttribute('aria-pressed', String(designSample));
+}
+
 function syncPageSizeSelect() {
   const key = `${Math.round(template.width)}x${Math.round(template.height)}`;
   const select = $('page-size');
@@ -560,10 +649,16 @@ function renderDesign() {
   $('add-field').disabled = template.fields.length >= 100;
   $('add-text').disabled = template.fields.length >= 100;
   $('add-photo').disabled = template.fields.length >= 100;
+
   $('fields').replaceChildren(...template.fields.map(field => {
     const button = document.createElement('button');
     button.type = 'button';
-    button.textContent = field.label;
+    const badge = document.createElement('span');
+    badge.className = 'field-badge';
+    badge.textContent = field.kind === 'image' ? 'IMG' : field.fixed ? 'FIX' : 'TXT';
+    const text = document.createElement('span');
+    text.textContent = field.label;
+    button.append(badge, text);
     button.setAttribute('aria-pressed', String(field.id === activeField));
     button.addEventListener('click', () => {
       activeField = field.id;
@@ -572,6 +667,9 @@ function renderDesign() {
     });
     return button;
   }));
+
+  syncCanvasToolbar();
+
   const editor = $('field-editor');
   editor.replaceChildren();
   const field = template.fields.find(item => item.id === activeField);
@@ -596,7 +694,6 @@ function renderDesign() {
       control('Vertical center (pt)', 'number', Math.round(field.y), y => editField({ y }, { refresh: true }), { min: 0, max: Math.round(template.height), step: 'any' }),
       control('Field width (pt)', 'number', Math.round(field.width), width => editField({ width }, { refresh: true }), { min: 1, max: Math.max(1, Math.round(template.width - field.x)), step: 'any' }),
       control('Text size (pt)', 'number', Math.round(field.size), size => editField({ size }, { refresh: true }), { min: 4, max: 240, step: 'any' }),
-      selectControl('Alignment', [['left', 'Left'], ['center', 'Center'], ['right', 'Right']], field.align, align => editField({ align })),
       selectControl('Typeface', [['serif', 'Serif'], ['sans', 'Sans serif']], field.font, font => editField({ font })),
       control('Text color', 'color', field.color, color => editField({ color })),
     );
@@ -611,36 +708,20 @@ function renderDesign() {
   duplicateBtn.className = 'text-button';
   duplicateBtn.textContent = 'Duplicate field';
   duplicateBtn.disabled = template.fields.length >= 100;
-  duplicateBtn.addEventListener('click', () => {
-    const copy = newField({
-      ...field,
-      id: newField().id,
-      label: `${field.label} copy`.slice(0, 100),
-      y: Math.min(template.height - (isImage ? (field.height ?? 120) : 0), Math.round(field.y + Math.max(18, field.size * 0.9))),
-    });
-    activeField = copy.id;
-    saveTemplate({ ...template, fields: [...template.fields, copy] });
-    renderDesign();
-    updatePreview();
-  });
+  duplicateBtn.addEventListener('click', duplicateActiveField);
 
   const remove = document.createElement('button');
   remove.type = 'button';
   remove.className = 'text-button remove';
   remove.textContent = 'Remove field';
-  remove.addEventListener('click', () => {
-    saveTemplate({ ...template, fields: template.fields.filter(item => item.id !== field.id) });
-    activeField = template.fields[0]?.id ?? null;
-    renderDesign();
-    updatePreview();
-  });
+  remove.addEventListener('click', removeActiveField);
 
   footerActions.append(duplicateBtn, remove);
 
   const labelInput = control('Field label', 'text', field.label, (label) => {
     if (!label.trim()) return;
     editField({ label }, { recordHistory: false });
-    const current = $('fields').querySelector('[aria-pressed="true"]');
+    const current = $('fields').querySelector('[aria-pressed="true"] span:last-child');
     if (current) current.textContent = label;
   }, { maxLength: 100 });
 
@@ -657,8 +738,25 @@ function renderDesign() {
       footerActions,
     );
   } else {
+    const valueInput = control(field.fixed ? 'Text' : 'Default value', 'text', field.defaultValue, defaultValue => editField({ defaultValue }, { recordHistory: false }), { maxLength: 1000 });
+    valueInput.querySelector('input').dataset.fieldValue = '1';
+
     const styleBar = document.createElement('div');
     styleBar.className = 'style-toggles';
+
+    const alignGroup = document.createElement('div');
+    alignGroup.className = 'align-seg';
+    alignGroup.setAttribute('role', 'group');
+    alignGroup.setAttribute('aria-label', 'Alignment');
+    for (const [val, text] of [['left', 'Left'], ['center', 'Center'], ['right', 'Right']]) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.textContent = text;
+      btn.setAttribute('aria-pressed', String(field.align === val));
+      btn.addEventListener('click', () => editField({ align: val }, { refresh: true }));
+      alignGroup.append(btn);
+    }
+
     const chipRow = document.createElement('div');
     chipRow.className = 'toggle-chip-row';
 
@@ -676,24 +774,10 @@ function renderDesign() {
     italicBtn.setAttribute('aria-pressed', String(field.italic === true));
     italicBtn.addEventListener('click', () => editField({ italic: field.italic ? undefined : true }, { refresh: true }));
 
-    const centerBtn = document.createElement('button');
-    centerBtn.type = 'button';
-    centerBtn.className = 'chip-btn';
-    centerBtn.textContent = 'Center H';
-    centerBtn.addEventListener('click', () => {
-      editField({ x: Math.max(0, Math.round((template.width - field.width) / 2)) }, { refresh: true });
-    });
+    chipRow.append(boldBtn, italicBtn);
+    styleBar.append(alignGroup, chipRow);
 
-    chipRow.append(boldBtn, italicBtn, centerBtn);
-    styleBar.append(chipRow);
-
-    editor.append(
-      labelInput,
-      control(field.fixed ? 'Text' : 'Default value', 'text', field.defaultValue, defaultValue => editField({ defaultValue }, { recordHistory: false }), { maxLength: 1000 }),
-      styleBar,
-      grid,
-      footerActions,
-    );
+    editor.append(labelInput, valueInput, styleBar, grid, footerActions);
   }
 }
 
@@ -763,6 +847,28 @@ async function handleArtworkFile(file) {
   notice('Artwork added.');
 }
 
+async function handleImageToTemplate(file) {
+  if (!file) return;
+  notice('Creating template from image…');
+  const artwork = await prepareArtwork(file);
+  const stem = file.name.replace(/\.[^.]+$/, '').trim() || 'Image template';
+  const starter = newTemplate({
+    title: stem.slice(0, 120),
+    ...artwork,
+    fields: [
+      newField({
+        label: 'Name',
+        x: Math.round(artwork.width * 0.15),
+        y: Math.round(artwork.height * 0.5),
+        width: Math.round(artwork.width * 0.7),
+        size: Math.round(Math.max(12, Math.min(44, artwork.height * 0.065))),
+      }),
+    ],
+  });
+  addTemplate(starter, 'design');
+  notice('Template created from image. Drag the Name field or add more fields.');
+}
+
 async function handleSpreadsheetFile(file) {
   if (!file) return;
   if (file.size > 10 * 1024 * 1024) throw new Error('This file is too large. Use a smaller file.');
@@ -782,18 +888,31 @@ function canvasPoint(event) {
   };
 }
 
-function hitTestCanvas(ptX, ptY, ptPerPx) {
-  const handleTol = Math.max(8, 10 * ptPerPx);
+function hitTestCanvas(ptX, ptY, ptPerPx, pointerType = 'mouse') {
+  const pxRadius = pointerType === 'touch' ? 16 : 9;
+  const tol = Math.max(7, pxRadius * ptPerPx);
   const selected = template.fields.find(f => f.id === activeField);
   if (selected) {
     const box = fieldBounds(selected);
-    const inY = ptY >= box.top - handleTol * 0.5 && ptY <= box.top + box.height + handleTol * 0.5;
-    const inX = ptX >= box.left - handleTol * 0.5 && ptX <= box.left + box.width + handleTol * 0.5;
-    if (inY && Math.abs(ptX - box.left) <= handleTol) return { kind: 'resize-left', field: selected };
-    if (inY && Math.abs(ptX - (box.left + box.width)) <= handleTol) return { kind: 'resize-right', field: selected };
-    if (selected.kind === 'image' && inX && Math.abs(ptY - (box.top + box.height)) <= handleTol) {
-      return { kind: 'resize-bottom', field: selected };
-    }
+    const L = box.left;
+    const R = box.left + box.width;
+    const T = box.top;
+    const B = box.top + box.height;
+    const midY = (T + B) / 2;
+    const midX = (L + R) / 2;
+    const isImage = selected.kind === 'image';
+
+    if (Math.hypot(ptX - L, ptY - T) <= tol) return { kind: 'corner-tl', field: selected };
+    if (Math.hypot(ptX - R, ptY - T) <= tol) return { kind: 'corner-tr', field: selected };
+    if (Math.hypot(ptX - L, ptY - B) <= tol) return { kind: 'corner-bl', field: selected };
+    if (Math.hypot(ptX - R, ptY - B) <= tol) return { kind: 'corner-br', field: selected };
+
+    const inY = ptY >= T - tol * 0.4 && ptY <= B + tol * 0.4;
+    const inX = ptX >= L - tol * 0.4 && ptX <= R + tol * 0.4;
+    if (inY && (Math.abs(ptX - L) <= tol || Math.hypot(ptX - L, ptY - midY) <= tol)) return { kind: 'resize-left', field: selected };
+    if (inY && (Math.abs(ptX - R) <= tol || Math.hypot(ptX - R, ptY - midY) <= tol)) return { kind: 'resize-right', field: selected };
+    if (isImage && inX && (Math.abs(ptY - T) <= tol || Math.hypot(ptX - midX, ptY - T) <= tol)) return { kind: 'resize-top', field: selected };
+    if (isImage && inX && (Math.abs(ptY - B) <= tol || Math.hypot(ptX - midX, ptY - B) <= tol)) return { kind: 'resize-bottom', field: selected };
   }
   const pad = Math.max(4, 4 * ptPerPx);
   for (let i = template.fields.length - 1; i >= 0; i--) {
@@ -806,10 +925,50 @@ function hitTestCanvas(ptX, ptY, ptPerPx) {
   return null;
 }
 
+function collectSnapTargets(excludeId) {
+  const xs = [template.width / 2, 24, template.width - 24];
+  const ys = [template.height / 2, 24, template.height - 24];
+  for (const f of template.fields) {
+    if (f.id === excludeId) continue;
+    const b = fieldBounds(f);
+    xs.push(b.left, b.left + b.width / 2, b.left + b.width);
+    ys.push(b.top + b.height / 2);
+    if (f.kind === 'image') ys.push(b.top, b.top + b.height);
+  }
+  return { xs, ys };
+}
+
+function findBestSnap(candidates, targets, threshold = 4.5) {
+  let bestDist = threshold;
+  let delta = 0;
+  let targetPos = null;
+  for (const c of candidates) {
+    for (const t of targets) {
+      const d = Math.abs(c - t);
+      if (d <= bestDist) {
+        bestDist = d;
+        delta = t - c;
+        targetPos = t;
+      }
+    }
+  }
+  return targetPos !== null ? { delta, targetPos } : null;
+}
+
+function setHoverCursor(hit) {
+  const p = $('paper');
+  const k = hit?.kind;
+  p.classList.toggle('can-nwse', k === 'corner-tl' || k === 'corner-br');
+  p.classList.toggle('can-nesw', k === 'corner-tr' || k === 'corner-bl');
+  p.classList.toggle('can-resize', k === 'resize-left' || k === 'resize-right');
+  p.classList.toggle('can-ns', k === 'resize-top' || k === 'resize-bottom');
+  p.classList.toggle('can-grab', k === 'move');
+}
+
 $('paper').addEventListener('pointerdown', event => {
   if (mode !== 'design' || event.button !== 0) return;
   const { ptX, ptY, ptPerPx } = canvasPoint(event);
-  const hit = hitTestCanvas(ptX, ptY, ptPerPx);
+  const hit = hitTestCanvas(ptX, ptY, ptPerPx, event.pointerType);
   if (!hit) {
     if (!activeField) return;
     const field = template.fields.find(item => item.id === activeField);
@@ -837,7 +996,9 @@ $('paper').addEventListener('pointerdown', event => {
     origY: hit.field.y,
     origWidth: hit.field.width,
     origHeight: hit.field.height ?? 120,
+    origSize: hit.field.size,
     isImage: hit.field.kind === 'image',
+    targets: collectSnapTargets(hit.field.id),
     snapshot: structuredClone(template),
     moved: false,
   };
@@ -848,9 +1009,13 @@ $('paper').addEventListener('pointermove', event => {
   if (mode !== 'design') return;
   const { ptX, ptY, ptPerPx } = canvasPoint(event);
   if (!dragState) {
-    const hit = hitTestCanvas(ptX, ptY, ptPerPx);
-    $('paper').classList.toggle('can-resize', hit?.kind === 'resize-left' || hit?.kind === 'resize-right' || hit?.kind === 'resize-bottom');
-    $('paper').classList.toggle('can-grab', hit?.kind === 'move');
+    const hit = hitTestCanvas(ptX, ptY, ptPerPx, event.pointerType);
+    const nextHover = hit?.field?.id ?? null;
+    setHoverCursor(hit);
+    if (nextHover !== hoveredField) {
+      hoveredField = nextHover;
+      updatePreview();
+    }
     return;
   }
   if (event.pointerId !== dragState.pointerId) return;
@@ -859,33 +1024,67 @@ $('paper').addEventListener('pointermove', event => {
   if (Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5) dragState.moved = true;
 
   let next = {};
-  snapGuides = { snapX: false, snapY: false };
-  if (dragState.kind === 'move') {
+  snapLines = [];
+  const k = dragState.kind;
+
+  if (k === 'move') {
     const maxY = dragState.isImage ? template.height - dragState.origHeight : template.height;
     let nx = Math.max(0, Math.min(template.width - dragState.origWidth, dragState.origX + dx));
     let ny = Math.max(0, Math.min(maxY, dragState.origY + dy));
-    const centerX = nx + dragState.origWidth / 2;
-    if (Math.abs(centerX - template.width / 2) <= 5) {
-      nx = Math.max(0, Math.min(template.width - dragState.origWidth, template.width / 2 - dragState.origWidth / 2));
-      snapGuides.snapX = true;
+    const sx = findBestSnap([nx, nx + dragState.origWidth / 2, nx + dragState.origWidth], dragState.targets.xs);
+    if (sx) {
+      nx = Math.max(0, Math.min(template.width - dragState.origWidth, nx + sx.delta));
+      snapLines.push({ axis: 'x', pos: sx.targetPos });
     }
     const centerY = dragState.isImage ? ny + dragState.origHeight / 2 : ny;
-    if (Math.abs(centerY - template.height / 2) <= 5) {
-      ny = dragState.isImage ? template.height / 2 - dragState.origHeight / 2 : template.height / 2;
-      snapGuides.snapY = true;
+    const syCandidates = dragState.isImage ? [ny, centerY, ny + dragState.origHeight] : [ny];
+    const sy = findBestSnap(syCandidates, dragState.targets.ys);
+    if (sy) {
+      ny = Math.max(0, Math.min(maxY, ny + sy.delta));
+      snapLines.push({ axis: 'y', pos: sy.targetPos });
     }
     next = { x: Math.round(nx), y: Math.round(ny) };
-  } else if (dragState.kind === 'resize-right') {
+    badgeText = `${next.x}, ${next.y} pt`;
+  } else if (k === 'resize-right') {
     const nw = Math.max(24, Math.min(template.width - dragState.origX, dragState.origWidth + dx));
     next = { width: Math.round(nw) };
-  } else if (dragState.kind === 'resize-left') {
+    badgeText = `W ${next.width} pt`;
+  } else if (k === 'resize-left') {
     const right = dragState.origX + dragState.origWidth;
     const nx = Math.max(0, Math.min(right - 24, dragState.origX + dx));
-    const nw = right - nx;
-    next = { x: Math.round(nx), width: Math.round(nw) };
-  } else if (dragState.kind === 'resize-bottom') {
-    const nh = Math.max(24, Math.min(template.height - dragState.origY, dragState.origHeight + dy));
+    next = { x: Math.round(nx), width: Math.round(right - nx) };
+    badgeText = `W ${next.width} pt`;
+  } else if (k === 'resize-bottom') {
+    const nh = Math.max(16, Math.min(template.height - dragState.origY, dragState.origHeight + dy));
     next = { height: Math.round(nh) };
+    badgeText = `H ${next.height} pt`;
+  } else if (k === 'resize-top') {
+    const bottom = dragState.origY + dragState.origHeight;
+    const ny = Math.max(0, Math.min(bottom - 16, dragState.origY + dy));
+    next = { y: Math.round(ny), height: Math.round(bottom - ny) };
+    badgeText = `H ${next.height} pt`;
+  } else if (k.startsWith('corner-')) {
+    const isLeft = k.endsWith('tl') || k.endsWith('bl');
+    const isTop = k.endsWith('tl') || k.endsWith('tr');
+    if (dragState.isImage) {
+      const right = dragState.origX + dragState.origWidth;
+      const bottom = dragState.origY + dragState.origHeight;
+      const nx = isLeft ? Math.max(0, Math.min(right - 16, dragState.origX + dx)) : dragState.origX;
+      const ny = isTop ? Math.max(0, Math.min(bottom - 16, dragState.origY + dy)) : dragState.origY;
+      const nw = isLeft ? right - nx : Math.max(16, Math.min(template.width - nx, dragState.origWidth + dx));
+      const nh = isTop ? bottom - ny : Math.max(16, Math.min(template.height - ny, dragState.origHeight + dy));
+      next = { x: Math.round(nx), y: Math.round(ny), width: Math.round(nw), height: Math.round(nh) };
+      badgeText = `${next.width} × ${next.height} pt`;
+    } else {
+      // Text corner resize scales font size + width smoothly
+      const signedDy = isTop ? -dy : dy;
+      const newSize = Math.max(6, Math.min(200, Math.round(dragState.origSize + signedDy * 0.77)));
+      const right = dragState.origX + dragState.origWidth;
+      const nx = isLeft ? Math.max(0, Math.min(right - 24, dragState.origX + dx)) : dragState.origX;
+      const nw = isLeft ? right - nx : Math.max(24, Math.min(template.width - nx, dragState.origWidth + dx));
+      next = { x: Math.round(nx), width: Math.round(nw), size: newSize };
+      badgeText = `${newSize} pt · W ${next.width}`;
+    }
   }
 
   template = validateTemplate({
@@ -906,7 +1105,8 @@ function finishDrag(event) {
   const wasMoved = dragState.moved;
   const before = dragState.snapshot;
   dragState = null;
-  snapGuides = { snapX: false, snapY: false };
+  snapLines = [];
+  badgeText = '';
   $('paper').classList.remove('grabbing');
   if (wasMoved) {
     pushHistory(before);
@@ -918,6 +1118,28 @@ function finishDrag(event) {
 
 $('paper').addEventListener('pointerup', finishDrag);
 $('paper').addEventListener('pointercancel', finishDrag);
+$('paper').addEventListener('pointerleave', () => {
+  if (!dragState && hoveredField) {
+    hoveredField = null;
+    setHoverCursor(null);
+    updatePreview();
+  }
+});
+
+$('paper').addEventListener('dblclick', event => {
+  if (mode !== 'design') return;
+  const { ptX, ptY, ptPerPx } = canvasPoint(event);
+  const hit = hitTestCanvas(ptX, ptY, ptPerPx);
+  if (!hit) return;
+  activeField = hit.field.id;
+  renderDesign();
+  updatePreview();
+  const valueInput = $('field-editor').querySelector('[data-field-value]') ?? $('field-editor').querySelector('input[type="text"]');
+  if (valueInput) {
+    valueInput.focus();
+    valueInput.select();
+  }
+});
 
 window.addEventListener('keydown', event => {
   if (mode !== 'design' || shared) return;
@@ -953,6 +1175,43 @@ window.addEventListener('keydown', event => {
     event.preventDefault();
     editField({ y: Math.min(Math.round(maxY), Math.round(field.y + step)) }, { refresh: true });
   }
+});
+
+// Canvas toolbar bindings
+$('tb-center-h').addEventListener('click', () => {
+  const f = template.fields.find(item => item.id === activeField);
+  if (f) editField({ x: Math.max(0, Math.round((template.width - f.width) / 2)) }, { refresh: true });
+});
+$('tb-center-v').addEventListener('click', () => {
+  const f = template.fields.find(item => item.id === activeField);
+  if (!f) return;
+  const ny = f.kind === 'image' ? Math.round((template.height - (f.height ?? 120)) / 2) : Math.round(template.height / 2);
+  editField({ y: Math.max(0, ny) }, { refresh: true });
+});
+$('tb-size-down').addEventListener('click', () => {
+  const f = template.fields.find(item => item.id === activeField);
+  if (f && f.kind !== 'image') editField({ size: Math.max(4, Math.round(f.size - 2)) }, { refresh: true });
+});
+$('tb-size-up').addEventListener('click', () => {
+  const f = template.fields.find(item => item.id === activeField);
+  if (f && f.kind !== 'image') editField({ size: Math.min(240, Math.round(f.size + 2)) }, { refresh: true });
+});
+$('tb-bold').addEventListener('click', () => {
+  const f = template.fields.find(item => item.id === activeField);
+  if (f && f.kind !== 'image') editField({ weight: f.weight === 'bold' ? undefined : 'bold' }, { refresh: true });
+});
+$('tb-italic').addEventListener('click', () => {
+  const f = template.fields.find(item => item.id === activeField);
+  if (f && f.kind !== 'image') editField({ italic: f.italic ? undefined : true }, { refresh: true });
+});
+$('tb-layer-up').addEventListener('click', () => moveFieldLayer(1));
+$('tb-layer-down').addEventListener('click', () => moveFieldLayer(-1));
+$('tb-dup').addEventListener('click', duplicateActiveField);
+$('tb-del').addEventListener('click', removeActiveField);
+$('design-sample-toggle').addEventListener('click', () => {
+  designSample = !designSample;
+  syncCanvasToolbar();
+  updatePreview();
 });
 
 for (const btn of document.querySelectorAll('[data-zoom]')) {
@@ -1035,7 +1294,7 @@ dropBtn.addEventListener('drop', async event => {
 const stageEl = $('canvas-stage');
 for (const ev of ['dragenter', 'dragover']) {
   stageEl.addEventListener(ev, event => {
-    if (mode !== 'design' || shared) return;
+    if (shared) return;
     event.preventDefault();
     stageEl.classList.add('drag-over');
     $('art-drop-cue').hidden = false;
@@ -1050,12 +1309,13 @@ stageEl.addEventListener('dragleave', event => {
 stageEl.addEventListener('drop', async event => {
   stageEl.classList.remove('drag-over');
   $('art-drop-cue').hidden = true;
-  if (mode !== 'design' || shared) return;
+  if (shared) return;
   event.preventDefault();
   const file = event.dataTransfer?.files?.[0];
   if (!file) return;
   try {
-    await handleArtworkFile(file);
+    if (mode === 'design') await handleArtworkFile(file);
+    else await handleImageToTemplate(file);
   } catch (error) {
     notice(error.message, true);
   }
@@ -1139,6 +1399,7 @@ connectFile('import-template', 'template-file', async file => {
   notice('Editable template imported.');
 });
 connectFile('pick-art', 'art-file', handleArtworkFile);
+connectFile('from-image', 'image-template-input', handleImageToTemplate);
 $('clear-art').addEventListener('click', () => {
   saveTemplate({ ...template, background: null, demo: null });
   renderDesign();
@@ -1177,7 +1438,23 @@ $('add-photo').addEventListener('click', () => addField('image'));
 $('share').addEventListener('click', () => {
   $('share-status').textContent = '';
   $('share-link-box').hidden = true;
+  $('share-template-file').hidden = !canWebShareFiles();
   $('share-dialog').showModal();
+});
+$('share-template-file').addEventListener('click', async () => {
+  try {
+    const filename = `${fileStem(template.title)}.paperbatch.json`;
+    const file = new File([JSON.stringify(validateTemplate(template), null, 2)], filename, { type: 'application/json' });
+    if (canWebShareFiles() && navigator.canShare({ files: [file] })) {
+      await navigator.share({ files: [file], title: `${template.title} template` });
+      $('share-status').textContent = 'Template shared.';
+    } else {
+      download(file, filename);
+      $('share-status').textContent = 'Template file downloaded.';
+    }
+  } catch (error) {
+    if (error?.name !== 'AbortError') $('share-status').textContent = error.message;
+  }
 });
 $('export-template').addEventListener('click', () => {
   download(new Blob([JSON.stringify(validateTemplate(template), null, 2)], { type: 'application/json' }),
@@ -1187,6 +1464,15 @@ $('export-fill').addEventListener('click', () => {
   const json = { kind: 'paperbatch-fill', version: 1, template: validateTemplate(template) };
   download(new Blob([JSON.stringify(json)], { type: 'application/json' }),
     `${fileStem(template.title)}.fill.paperbatch.json`);
+});
+$('export-blank-png').addEventListener('click', async () => {
+  try {
+    const img = await outputImage(template, {}, 'png');
+    download(img.blob, `${fileStem(template.title)}-template.png`);
+    $('share-status').textContent = 'Template PNG downloaded.';
+  } catch (error) {
+    $('share-status').textContent = error.message;
+  }
 });
 $('export-bundle').addEventListener('click', () => {
   const json = exportBundle(templates);
@@ -1228,7 +1514,7 @@ $('mobile-jump').addEventListener('click', () => {
 
 function openFillOnly(linked) {
   shared = true;
-  for (const id of ['design-tab', 'new-template', 'import-template', 'share', 'library']) $(id).hidden = true;
+  for (const id of ['design-tab', 'new-template', 'from-image', 'import-template', 'share', 'library']) $(id).hidden = true;
   $('shared-title').textContent = linked.title;
   $('shared-title').hidden = false;
   document.body.classList.add('fill-only');

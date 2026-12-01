@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="theme-color" content="#f4f2eb">
-    <meta name="description" content="Create reusable document templates and generate PDFs from a single entry, casual text, or a spreadsheet.">
+    <meta name="description" content="Create reusable document templates and generate PDFs or images from a single entry, casual text, or a spreadsheet.">
     <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='5' y='4' width='16' height='22' rx='3' fill='%23154c3a' transform='rotate(-8 13 15)'/%3E%3Crect x='10' y='6' width='16' height='22' rx='3' fill='%23fffefa' stroke='%23154c3a' stroke-width='2'/%3E%3Cpath d='M14 13h8M14 18h6' stroke='%23154c3a' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E">
     <title>Paperbatch — Document Studio</title>
   </head>
@@ -22,7 +22,7 @@
         <div class="hero-copy">
           <span class="eyebrow">Document studio</span>
           <h1>Design once, batch anything.</h1>
-          <p class="intro">Build reusable templates with drag-and-drop fields, then generate single PDFs or full spreadsheet batches.</p>
+          <p class="intro">Build reusable templates with drag-and-drop fields, then generate PDFs, images, or full spreadsheet batches.</p>
         </div>
         <nav class="switch" aria-label="Workspace">
           <button id="generate-tab" type="button" aria-pressed="true">Generate</button>
@@ -39,6 +39,7 @@
           </div>
           <div class="actions">
             <button id="new-template" class="button plain" type="button">New template</button>
+            <button id="from-image" class="button plain" type="button">From image</button>
             <button id="import-template" class="button plain" type="button">Import template</button>
             <button id="share" class="button" type="button">Share template</button>
           </div>
@@ -67,6 +68,30 @@
                 </div>
               </div>
             </div>
+
+            <div class="canvas-toolbar" id="canvas-toolbar" hidden role="toolbar" aria-label="Canvas field tools">
+              <div class="tb-group">
+                <button id="tb-center-h" class="tb-btn" type="button" title="Center horizontally on page">Center H</button>
+                <button id="tb-center-v" class="tb-btn" type="button" title="Center vertically on page">Center V</button>
+              </div>
+              <div class="tb-sep" aria-hidden="true"></div>
+              <div class="tb-group" id="tb-text-tools">
+                <button id="tb-size-down" class="tb-btn" type="button" title="Decrease font size">A−</button>
+                <button id="tb-size-up" class="tb-btn" type="button" title="Increase font size">A+</button>
+                <button id="tb-bold" class="tb-btn" type="button" aria-pressed="false" title="Bold"><strong>B</strong></button>
+                <button id="tb-italic" class="tb-btn" type="button" aria-pressed="false" title="Italic"><em>I</em></button>
+              </div>
+              <div class="tb-sep" aria-hidden="true"></div>
+              <div class="tb-group">
+                <button id="tb-layer-up" class="tb-btn" type="button" title="Bring forward">↑</button>
+                <button id="tb-layer-down" class="tb-btn" type="button" title="Send backward">↓</button>
+                <button id="tb-dup" class="tb-btn" type="button" title="Duplicate field">Duplicate</button>
+                <button id="tb-del" class="tb-btn danger" type="button" title="Remove field">Delete</button>
+              </div>
+              <div class="tb-spacer"></div>
+              <button id="design-sample-toggle" class="tb-btn" type="button" aria-pressed="false" title="Preview sample values while designing">Sample view</button>
+            </div>
+
             <div class="drawing" id="canvas-stage">
               <div class="paper-wrap">
                 <canvas id="paper" role="img" aria-label="Document preview"></canvas>
@@ -75,7 +100,7 @@
             </div>
             <div class="stage-foot">
               <span id="preview-note">Your document preview appears here.</span>
-              <span class="kbd-hint" id="design-hint" hidden>Drag to move · Drag edges to resize · Arrow keys nudge</span>
+              <span class="kbd-hint" id="design-hint" hidden>Drag to move · Drag corners to resize · Double-click to edit · Arrows nudge</span>
             </div>
           </section>
         </div>
@@ -109,6 +134,8 @@
               <label for="output-type">Download format</label>
               <select id="output-type">
                 <option value="single">Single PDF</option>
+                <option value="png">PNG image</option>
+                <option value="jpeg">JPEG image</option>
                 <option value="combined">Combined PDF</option>
                 <option value="zip">ZIP of individual PDFs</option>
               </select>
@@ -124,7 +151,7 @@
             <div class="panel-row design-top">
               <div>
                 <h2 id="design-heading">Edit template</h2>
-                <p class="muted">Drag fields on the page or fine-tune below.</p>
+                <p class="muted">Drag on the page or fine-tune fields below.</p>
               </div>
               <div class="history-btns">
                 <button id="undo-btn" class="icon-btn" type="button" title="Undo (Ctrl+Z)" aria-label="Undo" disabled>↶</button>
@@ -132,36 +159,40 @@
               </div>
             </div>
 
-            <div class="design-meta-grid">
-              <label for="title">Template name<input id="title" type="text" maxlength="100"></label>
-              <label for="page-size">Page size
-                <select id="page-size">
-                  <option value="792x612">US Letter Landscape (792 × 612)</option>
-                  <option value="612x792">US Letter Portrait (612 × 792)</option>
-                  <option value="842x595">A4 Landscape (842 × 595)</option>
-                  <option value="595x842">A4 Portrait (595 × 842)</option>
-                  <option value="288x216">Event Badge (288 × 216)</option>
-                  <option value="custom">Custom / Artwork size</option>
-                </select>
-              </label>
-            </div>
-
-            <div class="panel-row artwork-row">
-              <button id="pick-art" class="button" type="button">Upload artwork</button>
-              <button id="clear-art" class="text-button" type="button">Remove artwork</button>
-              <button id="delete-template" class="text-button remove" type="button" hidden>Delete template</button>
-            </div>
-            <small class="muted">PNG, JPEG, or first page of a PDF — or drop onto the preview.</small>
-
-            <div class="panel-row fields-heading">
-              <h3>Fields and text</h3>
-              <div class="actions">
-                <button id="add-photo" class="text-button" type="button">+ Photo</button>
-                <button id="add-text" class="text-button" type="button">+ Fixed text</button>
-                <button id="add-field" class="text-button" type="button">+ Field</button>
+            <div class="editor-section">
+              <div class="design-meta-grid">
+                <label for="title">Template name<input id="title" type="text" maxlength="100"></label>
+                <label for="page-size">Page size
+                  <select id="page-size">
+                    <option value="792x612">US Letter Landscape (792 × 612)</option>
+                    <option value="612x792">US Letter Portrait (612 × 792)</option>
+                    <option value="842x595">A4 Landscape (842 × 595)</option>
+                    <option value="595x842">A4 Portrait (595 × 842)</option>
+                    <option value="288x216">Event Badge (288 × 216)</option>
+                    <option value="custom">Custom / Artwork size</option>
+                  </select>
+                </label>
               </div>
+              <div class="panel-row artwork-row">
+                <button id="pick-art" class="button" type="button">Upload artwork</button>
+                <button id="clear-art" class="text-button" type="button">Remove artwork</button>
+                <button id="delete-template" class="text-button remove" type="button" hidden>Delete template</button>
+              </div>
+              <small class="muted">PNG, JPEG, or first page of a PDF — or drop onto the preview.</small>
             </div>
-            <div id="fields" class="field-list"></div>
+
+            <div class="editor-section">
+              <div class="panel-row fields-heading-clean">
+                <h3>Fields and text</h3>
+                <div class="actions">
+                  <button id="add-photo" class="text-button" type="button">+ Photo</button>
+                  <button id="add-text" class="text-button" type="button">+ Fixed text</button>
+                  <button id="add-field" class="text-button" type="button">+ Field</button>
+                </div>
+              </div>
+              <div id="fields" class="field-list"></div>
+            </div>
+
             <div id="field-editor"></div>
           </section>
         </div>
@@ -174,16 +205,19 @@
     <dialog id="share-dialog">
       <form method="dialog"><button class="close" aria-label="Close share options">×</button></form>
       <h2>Share template</h2>
-      <p>Share the layout and field settings. Entries and spreadsheets stay on this device.</p>
+      <p>Share the layout, artwork, and field settings. Recipient entries stay on this device.</p>
       <div class="dialog-stack">
+        <button id="share-template-file" class="button primary" type="button" hidden>Share template file (with artwork)</button>
         <button id="export-template" class="button primary" type="button">Download editable template</button>
-        <p class="muted">Template files include the artwork. Share only with people you trust.</p>
+        <p class="muted">Includes the image/artwork and fields. Send to WhatsApp, Telegram, or email — the recipient taps <em>Import template</em>.</p>
         <button id="export-fill" class="button" type="button">Download fill-only template</button>
-        <p class="muted">The file opens in Generate view. It includes the artwork and can be forwarded.</p>
+        <p class="muted">Opens directly in Generate view with the artwork included.</p>
+        <button id="export-blank-png" class="button" type="button">Download template preview (PNG)</button>
+        <p class="muted">Exports the blank design as a crisp PNG image.</p>
         <button id="export-bundle" class="button" type="button">Download all templates (backup)</button>
         <p class="muted">Saves every template in your library into one file for another phone or PC.</p>
         <button id="make-link" class="button" type="button">Create fill-only link</button>
-        <p class="muted">Anyone with this link can access the design. Use it for public artwork only.</p>
+        <p class="muted">Text-only links (no uploaded images). Use template files above when sharing designs with images.</p>
       </div>
       <div id="share-link-box" hidden>
         <label for="share-link">Fill-only link</label>
@@ -199,20 +233,20 @@
       <form method="dialog"><button class="close" aria-label="Close guide">×</button></form>
       <h2>How Paperbatch works</h2>
       <ol class="help-steps">
-        <li><strong>Pick or import a template:</strong> Choose a design from the Template menu or click <em>Import template</em> to load a <code>.paperbatch.json</code> file on any phone, iPad, or computer.</li>
-        <li><strong>Single entry or casual list:</strong> Fill in one certificate, upload a student photo if the template has one, or switch to <em>Paste list</em> and type:
+        <li><strong>Start from an image or template:</strong> Click <em>From image</em> to turn any certificate/poster PNG, JPEG, or PDF into a template, or click <em>Import template</em> to load a <code>.paperbatch.json</code> file.</li>
+        <li><strong>Drag &amp; resize on the canvas:</strong> Drag fields anywhere (red guide lines snap to centers and other fields), drag corners to resize text or photos, and double-click a field to edit it immediately.</li>
+        <li><strong>Single entry or casual list:</strong> Fill one entry with a photo, or paste casual text:
           <pre class="help-code">names: shukoor, shuhaib, dj, fuger, harry
 date: 27/11/2026
-cert: MTC-HJM-2026-001</pre>
-          It splits names, applies the date to every document, and numbers certificates in order automatically.</li>
-        <li><strong>Batch tools &amp; spreadsheets:</strong> You can also import CSV/Excel files or use <em>Batch defaults &amp; auto-number</em> to fill shared fields and increment certificate IDs across any list.</li>
-        <li><strong>Export anywhere:</strong> Download a Single PDF, Combined PDF, or ZIP of individual PDFs — or use <em>Share</em> on phone/iPad to send directly to WhatsApp or Files.</li>
+cert: MTC-HJM-2026-001</pre></li>
+        <li><strong>Export PDF or image:</strong> Download a Single PDF, PNG/JPEG image, Combined PDF, or ZIP — or tap <em>Share</em> on phone/iPad.</li>
       </ol>
     </dialog>
 
     <input type="file" id="template-file" accept=".json,application/json" hidden>
     <input type="file" id="data-file-input" accept=".csv,.tsv,.xlsx" hidden>
     <input type="file" id="art-file" accept=".pdf,.png,.jpg,.jpeg,application/pdf,image/png,image/jpeg" hidden>
+    <input type="file" id="image-template-input" accept=".pdf,.png,.jpg,.jpeg,application/pdf,image/png,image/jpeg" hidden>
     <input type="file" id="photo-file-input" accept="image/png,image/jpeg,image/*" hidden>
     <script type="module" src="/src/main.js"></script>
   </body>

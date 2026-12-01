@@ -61,7 +61,7 @@ export function inspectRecords(template, records, canFit) {
   }));
 }
 
-export function documentNames(template, records) {
+export function documentNames(template, records, ext = 'pdf') {
   const allocated = new Set();
   const title = fileStem(template.title);
   const firstField = template.fields.find(field => !field.fixed && field.kind !== 'image');
@@ -73,7 +73,7 @@ export function documentNames(template, records) {
     let index = 2;
     while (allocated.has(candidate.toLowerCase())) candidate = `${stem}-${index++}`;
     allocated.add(candidate.toLowerCase());
-    return `${candidate}.pdf`;
+    return `${candidate}.${ext}`;
   });
 }
 
@@ -197,38 +197,96 @@ function paintBase(context, template, image) {
   }
 }
 
-function paintFields(context, template, record, { guides = false, selected = null, snapX = false, snapY = false, images = null } = {}) {
-  if (guides && (snapX || snapY)) {
+function drawHandles(context, box, templateWidth, isImage) {
+  const r = Math.max(3.2, Math.min(5.2, templateWidth * 0.0058));
+  const midY = box.top + box.height / 2;
+  const midX = box.left + box.width / 2;
+  const points = [
+    [box.left, box.top],
+    [box.left + box.width, box.top],
+    [box.left, box.top + box.height],
+    [box.left + box.width, box.top + box.height],
+    [box.left, midY],
+    [box.left + box.width, midY],
+  ];
+  if (isImage) points.push([midX, box.top], [midX, box.top + box.height]);
+
+  context.save();
+  context.fillStyle = '#ffffff';
+  context.strokeStyle = '#144d3b';
+  context.lineWidth = 1.4;
+  for (const [hx, hy] of points) {
+    context.beginPath();
+    context.arc(hx, hy, r, 0, Math.PI * 2);
+    context.fill();
+    context.stroke();
+  }
+  context.restore();
+}
+
+function drawBadgePill(context, box, template, text) {
+  if (!text) return;
+  context.save();
+  const fontSize = Math.max(8, Math.min(11, template.width * 0.013));
+  context.font = `600 ${fontSize}px Arial, sans-serif`;
+  const padX = 6;
+  const padY = 3;
+  const w = context.measureText(text).width + padX * 2;
+  const h = fontSize + padY * 2;
+  const bx = Math.max(4, Math.min(template.width - w - 4, box.left));
+  const by = box.top - h - 5 >= 4 ? box.top - h - 5 : Math.min(template.height - h - 4, box.top + box.height + 5);
+  context.fillStyle = '#144d3b';
+  context.beginPath();
+  context.roundRect(bx, by, w, h, 4);
+  context.fill();
+  context.fillStyle = '#ffffff';
+  context.textAlign = 'left';
+  context.textBaseline = 'middle';
+  context.fillText(text, bx + padX, by + h / 2);
+  context.restore();
+}
+
+function paintFields(context, template, record, { guides = false, selected = null, hovered = null, snapLines = [], badgeText = '', images = null } = {}) {
+  if (guides && snapLines.length) {
     context.save();
-    context.strokeStyle = '#1f6b58';
-    context.lineWidth = 1;
+    context.strokeStyle = '#d94862';
+    context.lineWidth = 0.9;
     context.setLineDash([4, 3]);
-    if (snapX) {
+    for (const line of snapLines) {
       context.beginPath();
-      context.moveTo(template.width / 2, 0);
-      context.lineTo(template.width / 2, template.height);
-      context.stroke();
-    }
-    if (snapY) {
-      context.beginPath();
-      context.moveTo(0, template.height / 2);
-      context.lineTo(template.width, template.height / 2);
+      if (line.axis === 'x') {
+        context.moveTo(line.pos, 0);
+        context.lineTo(line.pos, template.height);
+      } else {
+        context.moveTo(0, line.pos);
+        context.lineTo(template.width, line.pos);
+      }
       context.stroke();
     }
     context.restore();
   }
+
+  let selectedBox = null;
+  let selectedIsImage = false;
+
   for (const field of template.fields) {
     const isSelected = selected === field.id;
+    const isHovered = hovered === field.id && !isSelected;
     const box = fieldBounds(field);
+    if (isSelected) {
+      selectedBox = box;
+      selectedIsImage = field.kind === 'image';
+    }
+
     if (field.kind === 'image') {
       const img = images?.get(field.id);
       if (img) {
         paintImageBox(context, field, img);
       } else if (guides) {
         context.save();
-        context.fillStyle = 'rgba(21, 76, 58, 0.05)';
+        context.fillStyle = isSelected ? 'rgba(20, 77, 59, 0.08)' : 'rgba(20, 77, 59, 0.04)';
         context.fillRect(box.left, box.top, box.width, box.height);
-        context.fillStyle = '#53685e';
+        context.fillStyle = '#486157';
         context.font = '600 11px Arial, sans-serif';
         context.textAlign = 'center';
         context.textBaseline = 'middle';
@@ -237,25 +295,10 @@ function paintFields(context, template, record, { guides = false, selected = nul
       }
       if (guides) {
         context.save();
-        context.strokeStyle = isSelected ? '#154c3a' : '#8c9a8e';
-        context.lineWidth = isSelected ? 1.5 : 1;
-        context.setLineDash(isSelected ? [] : [4, 3]);
+        context.strokeStyle = isSelected ? '#144d3b' : isHovered ? '#2d7a60' : '#8c9a8e';
+        context.lineWidth = isSelected ? 1.5 : isHovered ? 1.2 : 0.9;
+        context.setLineDash(isSelected || isHovered ? [] : [4, 3]);
         context.strokeRect(box.left, box.top, box.width, box.height);
-        context.setLineDash([]);
-        if (isSelected) {
-          const handleSize = Math.max(5, Math.min(8, template.width * 0.01));
-          const midY = box.top + box.height / 2;
-          const midX = box.left + box.width / 2;
-          context.fillStyle = '#fff';
-          context.strokeStyle = '#154c3a';
-          context.lineWidth = 1.4;
-          for (const [hx, hy] of [[box.left, midY], [box.left + box.width, midY], [midX, box.top + box.height]]) {
-            context.beginPath();
-            context.arc(hx, hy, handleSize * 0.65, 0, Math.PI * 2);
-            context.fill();
-            context.stroke();
-          }
-        }
         context.restore();
       }
       continue;
@@ -264,28 +307,14 @@ function paintFields(context, template, record, { guides = false, selected = nul
     const value = textFor(field, record);
     if (guides) {
       context.save();
-      if (isSelected) {
-        context.fillStyle = 'rgba(21, 76, 58, 0.05)';
+      if (isSelected || isHovered) {
+        context.fillStyle = isSelected ? 'rgba(20, 77, 59, 0.05)' : 'rgba(20, 77, 59, 0.025)';
         context.fillRect(box.left, box.top, box.width, box.height);
       }
-      context.strokeStyle = isSelected ? '#154c3a' : '#8c9a8e';
-      context.lineWidth = isSelected ? 1.4 : 0.9;
-      context.setLineDash(isSelected ? [] : [4, 3]);
+      context.strokeStyle = isSelected ? '#144d3b' : isHovered ? '#2d7a60' : '#8c9a8e';
+      context.lineWidth = isSelected ? 1.4 : isHovered ? 1.15 : 0.85;
+      context.setLineDash(isSelected || isHovered ? [] : [4, 3]);
       context.strokeRect(box.left, box.top, box.width, box.height);
-      context.setLineDash([]);
-      if (isSelected) {
-        const handleSize = Math.max(5, Math.min(8, template.width * 0.01));
-        const midY = box.top + box.height / 2;
-        context.fillStyle = '#fff';
-        context.strokeStyle = '#154c3a';
-        context.lineWidth = 1.4;
-        for (const hx of [box.left, box.left + box.width]) {
-          context.beginPath();
-          context.arc(hx, midY, handleSize * 0.65, 0, Math.PI * 2);
-          context.fill();
-          context.stroke();
-        }
-      }
       context.restore();
     }
     if (!value && !guides) continue;
@@ -299,6 +328,11 @@ function paintFields(context, template, record, { guides = false, selected = nul
     const measured = context.measureText(text).width;
     if (measured > maxWidth) context.font = typography(field, field.size * maxWidth / measured);
     context.fillText(text, field.x + offset, field.y, maxWidth);
+  }
+
+  if (guides && selectedBox) {
+    drawHandles(context, selectedBox, template.width, selectedIsImage);
+    if (badgeText) drawBadgePill(context, selectedBox, template, badgeText);
   }
 }
 
@@ -430,6 +464,15 @@ function encodeCanvas(canvas, type, quality) {
   });
 }
 
+function encodeCanvasBlob(canvas, type, quality) {
+  return new Promise((resolve, reject) => {
+    canvas.toBlob((blob) => {
+      if (!blob) reject(new Error('The browser could not encode the image.'));
+      else resolve(blob);
+    }, type, quality);
+  });
+}
+
 function layerMetrics(template) {
   const { width, height, fields } = template;
   if (!fields.length) return null;
@@ -455,12 +498,34 @@ async function addPage(pdf, template, base, canvas, metrics, scale, record) {
   page.drawImage(layer, { x: metrics.left, y: height - metrics.top - metrics.height, width: metrics.width, height: metrics.height });
 }
 
+export async function outputImage(template, record = {}, format = 'png') {
+  const ext = format === 'jpeg' ? 'jpg' : 'png';
+  const mime = format === 'jpeg' ? 'image/jpeg' : 'image/png';
+  const canvas = document.createElement('canvas');
+  try {
+    await drawDocument(canvas, template, record, { scale: fitScale(template.width, template.height) });
+    const blob = await encodeCanvasBlob(canvas, mime, format === 'jpeg' ? 0.94 : undefined);
+    const names = documentNames(template, [record], ext);
+    return { blob, name: names[0] };
+  } finally {
+    canvas.width = 1;
+    canvas.height = 1;
+  }
+}
+
 export async function outputDocuments(template, records, mode, onProgress = () => {}) {
   if (!records.length) throw new Error('Add at least one record to export.');
-  if (!['single', 'combined', 'zip'].includes(mode)) throw new Error('Choose a PDF or ZIP export.');
-  if (mode === 'single' && records.length !== 1) throw new Error('Select one record for single-PDF export.');
+  if (!['single', 'combined', 'zip', 'png', 'jpeg'].includes(mode)) throw new Error('Choose a valid export format.');
+  if ((mode === 'single' || mode === 'png' || mode === 'jpeg') && records.length !== 1) {
+    throw new Error('Select one record for single-document export.');
+  }
   if (findIssues(template, records).some(({ type }) => type === 'required')) {
     throw new Error('Fill the required fields before exporting.');
+  }
+  if (mode === 'png' || mode === 'jpeg') {
+    const imgResult = await outputImage(template, records[0], mode);
+    onProgress(1);
+    return imgResult;
   }
   const { PDFDocument } = await import('pdf-lib');
   const { width, height } = template;
