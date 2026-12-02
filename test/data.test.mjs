@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { strToU8, zipSync } from 'fflate';
-import { autoMap, mapRows, parsePasted, readDataFile } from '../src/data.mjs';
+import { autoMap, mapRows, matchBatchPhotos, parsePasted, readDataFile } from '../src/data.mjs';
 
 const NAME = { id: 'name', label: 'Name' };
 const COURSE = { id: 'course', label: 'Course' };
@@ -116,4 +116,16 @@ test('casual order directive auto-increments from default certificate number and
 
   const plain = parsePasted('Ali\nSara', fields);
   assert.deepEqual(plain.records, [{ name: 'Ali' }, { name: 'Sara' }]);
+});
+
+test('matchBatchPhotos matches by name, explicit number, and natural file order', () => {
+  const files = ['10.jpg', '2.jpg', '1.jpg', 'sara.png'];
+  const rows = [
+    { name: '1. shafeer' },
+    { name: '2. rahul' },
+    { name: 'Sara Khan' },
+    { name: '10. anu' },
+  ];
+  const matched = matchBatchPhotos(files, rows, 'name');
+  assert.deepEqual(matched, [2, 1, 3, 0]);
 });

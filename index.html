@@ -26,7 +26,7 @@
         </div>
         <nav class="switch" aria-label="Workspace">
           <button id="generate-tab" type="button" aria-pressed="true">Generate</button>
-          <button id="design-tab" type="button" aria-pressed="false">Design</button>
+          <button id="design-tab" type="button" aria-pressed="false">Edit</button>
         </nav>
       </header>
 
@@ -75,26 +75,14 @@
                 <button id="scan-text-btn" class="tb-btn tb-magic" type="button" aria-pressed="false" title="Detect text on this PDF or image so you can click individual lines to edit">Pick text</button>
               </div>
               <div class="tb-sep" aria-hidden="true"></div>
-              <div class="tb-group">
-                <button id="tb-center-h" class="tb-btn" type="button" title="Center horizontally on page">Center H</button>
-                <button id="tb-center-v" class="tb-btn" type="button" title="Center vertically on page">Center V</button>
-              </div>
-              <div class="tb-sep" aria-hidden="true"></div>
               <div class="tb-group" id="tb-text-tools">
                 <button id="tb-size-down" class="tb-btn" type="button" title="Decrease font size">A−</button>
                 <button id="tb-size-up" class="tb-btn" type="button" title="Increase font size">A+</button>
                 <button id="tb-bold" class="tb-btn" type="button" aria-pressed="false" title="Bold"><strong>B</strong></button>
                 <button id="tb-italic" class="tb-btn" type="button" aria-pressed="false" title="Italic"><em>I</em></button>
               </div>
-              <div class="tb-sep" aria-hidden="true"></div>
-              <div class="tb-group">
-                <button id="tb-layer-up" class="tb-btn" type="button" title="Bring forward">↑</button>
-                <button id="tb-layer-down" class="tb-btn" type="button" title="Send backward">↓</button>
-                <button id="tb-dup" class="tb-btn" type="button" title="Duplicate field">Duplicate</button>
-                <button id="tb-del" class="tb-btn danger" type="button" title="Remove field">Delete</button>
-              </div>
               <div class="tb-spacer"></div>
-              <button id="design-sample-toggle" class="tb-btn" type="button" aria-pressed="false" title="Preview sample values while designing">Sample view</button>
+              <button id="tb-del" class="tb-btn danger" type="button" title="Remove field">Delete</button>
             </div>
 
             <div class="drawing" id="canvas-stage">
@@ -156,8 +144,8 @@
           <section class="panel" id="design-panel" aria-labelledby="design-heading" hidden>
             <div class="panel-row design-top">
               <div>
-                <h2 id="design-heading">Edit template</h2>
-                <p class="muted">Drag on the page or fine-tune fields below.</p>
+                <h2 id="design-heading">Edit details</h2>
+                <p class="muted">Upload a document or click Magic Convert to edit any text.</p>
               </div>
               <div class="history-btns">
                 <button id="undo-btn" class="icon-btn" type="button" title="Undo (Ctrl+Z)" aria-label="Undo" disabled>↶</button>
@@ -166,37 +154,18 @@
             </div>
 
             <div class="editor-section">
-              <div class="design-meta-grid">
-                <label for="title">Template name<input id="title" type="text" maxlength="100"></label>
-                <label for="page-size">Page size
-                  <select id="page-size">
-                    <option value="792x612">US Letter Landscape (792 × 612)</option>
-                    <option value="612x792">US Letter Portrait (612 × 792)</option>
-                    <option value="842x595">A4 Landscape (842 × 595)</option>
-                    <option value="595x842">A4 Portrait (595 × 842)</option>
-                    <option value="288x216">Event Badge (288 × 216)</option>
-                    <option value="custom">Custom / Artwork size</option>
-                  </select>
-                </label>
-              </div>
+              <label for="title">Document name<input id="title" type="text" maxlength="100"></label>
               <div class="panel-row artwork-row">
-                <button id="pick-art" class="button" type="button">Upload artwork</button>
+                <button id="pick-art" class="button" type="button">Upload document</button>
                 <button id="clear-art" class="text-button" type="button">Remove artwork</button>
                 <button id="delete-template" class="text-button remove" type="button" hidden>Delete template</button>
               </div>
-              <small class="muted">PNG, JPEG, or first page of a PDF — or drop onto the preview.</small>
+              <small class="muted">PNG, JPEG, or PDF — auto-converts text into editable details.</small>
             </div>
 
             <div class="editor-section">
               <div class="panel-row fields-heading-clean">
-                <h3>Fields and text</h3>
-                <div class="actions">
-                  <button id="add-shape" class="text-button" type="button">+ Shape</button>
-                  <button id="add-qr" class="text-button" type="button">+ QR</button>
-                  <button id="add-photo" class="text-button" type="button">+ Photo</button>
-                  <button id="add-text" class="text-button" type="button">+ Fixed text</button>
-                  <button id="add-field" class="text-button" type="button">+ Field</button>
-                </div>
+                <h3>Detected details</h3>
               </div>
               <div id="fields" class="field-list"></div>
             </div>
@@ -256,6 +225,7 @@ cert: MTC-HJM-2026-001</pre></li>
     <input type="file" id="art-file" accept=".pdf,.png,.jpg,.jpeg,application/pdf,image/png,image/jpeg" hidden>
     <input type="file" id="image-template-input" accept=".pdf,.png,.jpg,.jpeg,application/pdf,image/png,image/jpeg" hidden>
     <input type="file" id="photo-file-input" accept="image/png,image/jpeg,image/*" hidden>
+    <input type="file" id="batch-photos-input" accept="image/png,image/jpeg,image/*" multiple hidden>
     <script type="module" src="/src/main.js"></script>
   </body>
 </html>

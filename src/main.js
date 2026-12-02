@@ -1,6 +1,6 @@
 import './style.css';
 import { demos, fileStem, newField, newTemplate, validateTemplate } from './model.mjs';
-import { autoMap, incrementSequence, isSequenceField, mapRows, parsePasted, readDataFile } from './data.mjs';
+import { autoMap, incrementSequence, isSequenceField, mapRows, matchBatchPhotos, parsePasted, readDataFile } from './data.mjs';
 import { decodeLink, encodeLink, exportBundle, parseImportPayload } from './share.mjs';
 import { drawDocument, fieldBounds, findIssues, outputDocuments, outputImage, prepareArtwork, preparePhoto } from './render.js';
 import { classifyDetectedBlock, eraseTextBoxAndSampleInk, eraseTextRegions, getCachedBlocks, scanTemplateImage } from './ocr.js';
@@ -16,6 +16,7 @@ const redoStack = [];
 let single = Object.create(null);
 let batchOverrides = Object.create(null);
 let batchSeq = Object.create(null);
+let batchPhotoFiles = [];
 let templates = loadLibrary();
 let template = templates[0];
 let shared = false;
@@ -206,6 +207,7 @@ function clearInputs() {
   single = Object.create(null);
   batchOverrides = Object.create(null);
   batchSeq = Object.create(null);
+  batchPhotoFiles = [];
   batchToolsKey = '';
   $('paste').value = '';
   $('file-name').textContent = '';
@@ -359,6 +361,12 @@ function displayMapping(table) {
 function applyBatchAdjustments(baseRows) {
   if (source === 'single') return baseRows;
   const editableFields = template.fields.filter(f => !f.fixed);
+  const imageField = template.fields.find(f => f.kind === 'image' && !f.fixed);
+  const nameField = template.fields.find(f => !f.fixed && f.kind !== 'image' && f.kind !== 'shape');
+  const photoMatches = imageField && batchPhotoFiles.length
+    ? matchBatchPhotos(batchPhotoFiles.map(p => p.name), baseRows, nameField?.id)
+    : null;
+
   return baseRows.map((row, index) => {
     const next = { ...row };
     for (const field of editableFields) {
@@ -369,6 +377,12 @@ function applyBatchAdjustments(baseRows) {
         next[field.id] = batchOverrides[field.id];
       }
     }
+    if (imageField && photoMatches && !next[imageField.id]) {
+      const matchedIdx = photoMatches[index];
+      if (matchedIdx !== null && batchPhotoFiles[matchedIdx]) {
+        next[imageField.id] = batchPhotoFiles[matchedIdx].dataUrl;
+      }
+    }
     return next;
   });
 }
@@ -376,20 +390,21 @@ function applyBatchAdjustments(baseRows) {
 function renderBatchTools() {
   const container = $('batch-tools');
   const editableFields = template.fields.filter(f => !f.fixed && f.kind !== 'image' && f.kind !== 'shape');
-  const shouldShow = source !== 'single' && rawRecords.length >= 1 && editableFields.length > 1;
+  const photoField = template.fields.find(f => f.kind === 'image' && !f.fixed);
+  const shouldShow = source !== 'single' && rawRecords.length >= 1 && (editableFields.length > 1 || Boolean(photoField));
   if (!shouldShow) {
     container.hidden = true;
     batchToolsKey = '';
     return;
   }
   const extraFields = editableFields.slice(1);
-  const key = JSON.stringify([template.id, source, extraFields.map(f => [f.id, f.label])]);
+  const key = JSON.stringify([template.id, source, extraFields.map(f => [f.id, f.label]), Boolean(photoField), batchPhotoFiles.length]);
   container.hidden = false;
   if (key === batchToolsKey) return;
   batchToolsKey = key;
 
   const heading = document.createElement('h3');
-  heading.textContent = 'Batch defaults & auto-number';
+  heading.textContent = 'Batch defaults & photos';
   const items = extraFields.map(field => {
     if (isSequenceField(field)) {
       const row = document.createElement('div');
@@ -441,6 +456,43 @@ function renderBatchTools() {
       { placeholder: field.defaultValue || 'Apply to all rows', maxLength: 500 }
     );
   });
+
+  if (photoField) {
+    const photoRow = document.createElement('div');
+    photoRow.className = 'batch-row';
+    const lbl = document.createElement('label');
+    lbl.textContent = `${photoField.label} (batch images)`;
+    const controls = document.createElement('div');
+    controls.className = 'photo-btns';
+    const uploadBtn = document.createElement('button');
+    uploadBtn.type = 'button';
+    uploadBtn.className = 'button';
+    uploadBtn.textContent = batchPhotoFiles.length
+      ? `${batchPhotoFiles.length} photo${batchPhotoFiles.length === 1 ? '' : 's'} matched`
+      : 'Upload batch photos';
+    uploadBtn.addEventListener('click', () => $('batch-photos-input').click());
+    controls.append(uploadBtn);
+    if (batchPhotoFiles.length) {
+      const clearBtn = document.createElement('button');
+      clearBtn.type = 'button';
+      clearBtn.className = 'text-button';
+      clearBtn.textContent = 'Clear';
+      clearBtn.addEventListener('click', () => {
+        batchPhotoFiles = [];
+        records = applyBatchAdjustments(rawRecords);
+        renderBatchTools();
+        refreshOutput();
+        updatePreview();
+      });
+      controls.append(clearBtn);
+    }
+    const hint = document.createElement('small');
+    hint.className = 'muted';
+    hint.textContent = 'Auto-matches by name or 1, 2, 3 order.';
+    photoRow.append(lbl, controls, hint);
+    items.push(photoRow);
+  }
+
   container.replaceChildren(heading, ...items);
 }
 
@@ -634,20 +686,23 @@ function syncCanvasToolbar() {
   const hasField = Boolean(field);
   const isBox = isBoxField(field);
 
-  $('tb-center-h').disabled = !hasField;
-  $('tb-center-v').disabled = !hasField;
-  $('tb-size-down').disabled = !hasField || isBox;
-  $('tb-size-up').disabled = !hasField || isBox;
-  $('tb-bold').disabled = !hasField || isBox;
-  $('tb-italic').disabled = !hasField || isBox;
-  $('tb-bold').setAttribute('aria-pressed', String(!isBox && field?.weight === 'bold'));
-  $('tb-italic').setAttribute('aria-pressed', String(!isBox && field?.italic === true));
-  $('tb-text-tools').hidden = isBox;
-  $('tb-layer-up').disabled = !hasField || idx >= template.fields.length - 1;
-  $('tb-layer-down').disabled = !hasField || idx <= 0;
-  $('tb-dup').disabled = !hasField || template.fields.length >= 100;
-  $('tb-del').disabled = !hasField;
-  $('design-sample-toggle').setAttribute('aria-pressed', String(designSample));
+  const setDisabled = (id, val) => { const el = $(id); if (el) el.disabled = val; };
+  const setPressed = (id, val) => { const el = $(id); if (el) el.setAttribute('aria-pressed', String(val)); };
+
+  setDisabled('tb-center-h', !hasField);
+  setDisabled('tb-center-v', !hasField);
+  setDisabled('tb-size-down', !hasField || isBox);
+  setDisabled('tb-size-up', !hasField || isBox);
+  setDisabled('tb-bold', !hasField || isBox);
+  setDisabled('tb-italic', !hasField || isBox);
+  setPressed('tb-bold', !isBox && field?.weight === 'bold');
+  setPressed('tb-italic', !isBox && field?.italic === true);
+  if ($('tb-text-tools')) $('tb-text-tools').hidden = isBox;
+  setDisabled('tb-layer-up', !hasField || idx >= template.fields.length - 1);
+  setDisabled('tb-layer-down', !hasField || idx <= 0);
+  setDisabled('tb-dup', !hasField || template.fields.length >= 100);
+  setDisabled('tb-del', !hasField);
+  setPressed('design-sample-toggle', designSample);
   const scanBtn = $('scan-text-btn');
   scanBtn.disabled = !template.background || scanningText;
   scanBtn.setAttribute('aria-pressed', String(scanOverlayActive));
@@ -660,8 +715,9 @@ function syncCanvasToolbar() {
 }
 
 function syncPageSizeSelect() {
-  const key = `${Math.round(template.width)}x${Math.round(template.height)}`;
   const select = $('page-size');
+  if (!select) return;
+  const key = `${Math.round(template.width)}x${Math.round(template.height)}`;
   const hasPreset = Array.from(select.options).some(opt => opt.value === key);
   select.value = hasPreset ? key : 'custom';
 }
@@ -671,11 +727,9 @@ function renderDesign() {
   syncPageSizeSelect();
   $('clear-art').hidden = !template.background && !template.demo;
   $('delete-template').hidden = shared || templates.length <= 1;
-  $('add-field').disabled = template.fields.length >= 100;
-  $('add-text').disabled = template.fields.length >= 100;
-  $('add-photo').disabled = template.fields.length >= 100;
-  $('add-qr').disabled = template.fields.length >= 100;
-  $('add-shape').disabled = template.fields.length >= 100;
+  for (const id of ['add-field', 'add-text', 'add-photo', 'add-qr', 'add-shape']) {
+    if ($(id)) $(id).disabled = template.fields.length >= 100;
+  }
 
   $('fields').replaceChildren(...template.fields.map(field => {
     const button = document.createElement('button');
@@ -897,6 +951,28 @@ $('photo-file-input').addEventListener('change', async event => {
   }
 });
 
+$('batch-photos-input').addEventListener('change', async event => {
+  const files = Array.from(event.target.files ?? []);
+  event.target.value = '';
+  if (!files.length) return;
+  try {
+    notice(`Loading ${files.length} photo${files.length === 1 ? '' : 's'}…`);
+    const loaded = [];
+    for (const file of files) {
+      const dataUrl = await preparePhoto(file);
+      loaded.push({ name: file.name, dataUrl });
+    }
+    batchPhotoFiles = loaded;
+    records = applyBatchAdjustments(rawRecords);
+    renderBatchTools();
+    refreshOutput();
+    updatePreview();
+    notice(`Matched ${loaded.length} photo${loaded.length === 1 ? '' : 's'} to batch records.`);
+  } catch (error) {
+    notice(error.message, true);
+  }
+});
+
 async function handleArtworkFile(file) {
   if (!file) return;
   if (file.size > maxFile) throw new Error('This file is too large. Use a smaller file.');
@@ -919,10 +995,10 @@ async function handleArtworkFile(file) {
   saveTemplate({ ...template, ...artwork, fields });
   detectedBlocks = getCachedBlocks(artwork.background.data) || [];
   hoveredBlock = null;
-  scanOverlayActive = detectedBlocks.length > 0;
+  scanOverlayActive = false;
   renderDesign();
   updatePreview();
-  notice(scanOverlayActive ? 'Artwork added. Click any highlighted text to edit it.' : 'Artwork added.');
+  await magicConvertAll();
 }
 
 async function handleImageToTemplate(file) {
@@ -930,30 +1006,13 @@ async function handleImageToTemplate(file) {
   notice('Opening document…');
   const artwork = await prepareArtwork(file);
   const stem = file.name.replace(/\.[^.]+$/, '').trim() || 'Document template';
-  const pdfBlocks = getCachedBlocks(artwork.background.data) || [];
   const starter = newTemplate({
     title: stem.slice(0, 120),
     ...artwork,
-    fields: pdfBlocks.length ? [] : [
-      newField({
-        label: 'Name',
-        x: Math.round(artwork.width * 0.15),
-        y: Math.round(artwork.height * 0.5),
-        width: Math.round(artwork.width * 0.7),
-        size: Math.round(Math.max(12, Math.min(44, artwork.height * 0.065))),
-      }),
-    ],
+    fields: [],
   });
   addTemplate(starter, 'design');
-  if (pdfBlocks.length) {
-    detectedBlocks = pdfBlocks;
-    scanOverlayActive = true;
-    renderDesign();
-    updatePreview();
-    notice(`Detected ${pdfBlocks.length} clickable text lines. Click any text to edit it.`);
-  } else {
-    notice('Document opened. Click "Make text editable" to convert text into clickable fields.');
-  }
+  await magicConvertAll();
 }
 
 async function handleSpreadsheetFile(file) {
@@ -1502,37 +1561,37 @@ window.addEventListener('keydown', event => {
 });
 
 // Canvas toolbar bindings
-$('tb-center-h').addEventListener('click', () => {
+$('tb-center-h')?.addEventListener('click', () => {
   const f = template.fields.find(item => item.id === activeField);
   if (f) editField({ x: Math.max(0, Math.round((template.width - f.width) / 2)) }, { refresh: true });
 });
-$('tb-center-v').addEventListener('click', () => {
+$('tb-center-v')?.addEventListener('click', () => {
   const f = template.fields.find(item => item.id === activeField);
   if (!f) return;
   const ny = isBoxField(f) ? Math.round((template.height - (f.height ?? 120)) / 2) : Math.round(template.height / 2);
   editField({ y: Math.max(0, ny) }, { refresh: true });
 });
-$('tb-size-down').addEventListener('click', () => {
+$('tb-size-down')?.addEventListener('click', () => {
   const f = template.fields.find(item => item.id === activeField);
   if (f && !isBoxField(f)) editField({ size: Math.max(4, Math.round(f.size - 2)) }, { refresh: true });
 });
-$('tb-size-up').addEventListener('click', () => {
+$('tb-size-up')?.addEventListener('click', () => {
   const f = template.fields.find(item => item.id === activeField);
   if (f && !isBoxField(f)) editField({ size: Math.min(240, Math.round(f.size + 2)) }, { refresh: true });
 });
-$('tb-bold').addEventListener('click', () => {
+$('tb-bold')?.addEventListener('click', () => {
   const f = template.fields.find(item => item.id === activeField);
   if (f && !isBoxField(f)) editField({ weight: f.weight === 'bold' ? undefined : 'bold' }, { refresh: true });
 });
-$('tb-italic').addEventListener('click', () => {
+$('tb-italic')?.addEventListener('click', () => {
   const f = template.fields.find(item => item.id === activeField);
   if (f && !isBoxField(f)) editField({ italic: f.italic ? undefined : true }, { refresh: true });
 });
-$('tb-layer-up').addEventListener('click', () => moveFieldLayer(1));
-$('tb-layer-down').addEventListener('click', () => moveFieldLayer(-1));
-$('tb-dup').addEventListener('click', duplicateActiveField);
-$('tb-del').addEventListener('click', removeActiveField);
-$('design-sample-toggle').addEventListener('click', () => {
+$('tb-layer-up')?.addEventListener('click', () => moveFieldLayer(1));
+$('tb-layer-down')?.addEventListener('click', () => moveFieldLayer(-1));
+$('tb-dup')?.addEventListener('click', duplicateActiveField);
+$('tb-del')?.addEventListener('click', removeActiveField);
+$('design-sample-toggle')?.addEventListener('click', () => {
   designSample = !designSample;
   syncCanvasToolbar();
   updatePreview();
@@ -1590,7 +1649,7 @@ for (const btn of document.querySelectorAll('[data-zoom]')) {
 $('undo-btn').addEventListener('click', undo);
 $('redo-btn').addEventListener('click', redo);
 
-$('page-size').addEventListener('change', () => {
+$('page-size')?.addEventListener('change', () => {
   const val = $('page-size').value;
   if (val === 'custom') return;
   const [w, h] = val.split('x').map(Number);
@@ -1798,11 +1857,11 @@ function addField(kind) {
   renderDesign();
   updatePreview();
 }
-$('add-field').addEventListener('click', () => addField('field'));
-$('add-text').addEventListener('click', () => addField('fixed'));
-$('add-photo').addEventListener('click', () => addField('image'));
-$('add-qr').addEventListener('click', () => addField('qr'));
-$('add-shape').addEventListener('click', () => addField('shape'));
+$('add-field')?.addEventListener('click', () => addField('field'));
+$('add-text')?.addEventListener('click', () => addField('fixed'));
+$('add-photo')?.addEventListener('click', () => addField('image'));
+$('add-qr')?.addEventListener('click', () => addField('qr'));
+$('add-shape')?.addEventListener('click', () => addField('shape'));
 
 $('share').addEventListener('click', () => {
   $('share-status').textContent = '';

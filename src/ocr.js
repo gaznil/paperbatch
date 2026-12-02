@@ -180,14 +180,17 @@ export async function scanTemplateImage(template, onProgress = () => {}) {
   });
 
   try {
-    const result = await worker.recognize(canvas);
-    const rawLines = result?.data?.lines ?? [];
+    const result = await worker.recognize(canvas, {}, { blocks: true });
+    const nestedLines = (result?.data?.blocks ?? [])
+      .flatMap(b => b.paragraphs ?? [])
+      .flatMap(p => p.lines ?? []);
+    const rawLines = nestedLines.length ? nestedLines : (result?.data?.lines ?? []);
     const blocks = [];
     for (const line of rawLines) {
       const text = String(line.text ?? '').replace(/\s+/g, ' ').trim();
       const bbox = line.bbox;
-      if (!text || text.length < 2 || !bbox) continue;
-      if (typeof line.confidence === 'number' && line.confidence < 26) continue;
+      if (!text || text.length < 1 || !bbox) continue;
+      if (typeof line.confidence === 'number' && line.confidence < 18) continue;
       const left = Math.max(0, bbox.x0 / scale);
       const top = Math.max(0, bbox.y0 / scale);
       const width = Math.max(8, Math.min(template.width - left, (bbox.x1 - bbox.x0) / scale));

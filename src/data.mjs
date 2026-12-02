@@ -271,3 +271,84 @@ export async function readDataFile(file, sheet = 1) {
   checkQuotes(result);
   return toTable(result.data);
 }
+
+function extractLeadingIndex(value) {
+  const match = String(value ?? '').trim().match(/^(\d+)(?:[\.\)\-_:\s]+|$)/);
+  if (!match) return null;
+  const n = Number.parseInt(match[1], 10);
+  return Number.isFinite(n) && n >= 1 ? n : null;
+}
+
+function cleanPhotoToken(value, stripExt = false) {
+  let s = String(value ?? '').trim();
+  if (stripExt) s = s.replace(/\.[^.]+$/, '');
+  s = s.replace(/^\s*\d+[\.\)\-_:\s]+/, '');
+  return s.toLowerCase().replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+export function matchBatchPhotos(fileNames, rows, nameFieldId) {
+  if (!Array.isArray(fileNames) || !fileNames.length || !Array.isArray(rows) || !rows.length) {
+    return rows.map(() => null);
+  }
+  const sorted = fileNames
+    .map((name, originalIndex) => ({
+      originalIndex,
+      name: String(name ?? ''),
+      num: extractLeadingIndex(String(name ?? '').replace(/\.[^.]+$/, '')),
+      clean: cleanPhotoToken(name, true),
+    }))
+    .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
+
+  const used = new Set();
+  const assignments = new Array(rows.length).fill(null);
+
+  // Pass 1: Match by name (exact or strong substring)
+  if (nameFieldId) {
+    rows.forEach((row, idx) => {
+      const raw = String(row?.[nameFieldId] ?? '').trim();
+      const target = cleanPhotoToken(raw, false);
+      if (!target || target.length < 2) return;
+      const exact = sorted.find(f => !used.has(f.originalIndex) && f.clean && f.clean === target);
+      if (exact) {
+        used.add(exact.originalIndex);
+        assignments[idx] = exact.originalIndex;
+        return;
+      }
+      if (target.length >= 3) {
+        const partial = sorted.find(f =>
+          !used.has(f.originalIndex) && f.clean.length >= 3 && (f.clean.includes(target) || target.includes(f.clean))
+        );
+        if (partial) {
+          used.add(partial.originalIndex);
+          assignments[idx] = partial.originalIndex;
+        }
+      }
+    });
+  }
+
+  // Pass 2: Match by explicit leading number (e.g. "1. shafeer" -> "1.jpg")
+  rows.forEach((row, idx) => {
+    if (assignments[idx] !== null) return;
+    const raw = nameFieldId ? String(row?.[nameFieldId] ?? '') : '';
+    const rowNum = extractLeadingIndex(raw);
+    if (!rowNum) return;
+    const byNum = sorted.find(f => !used.has(f.originalIndex) && f.num === rowNum);
+    if (byNum) {
+      used.add(byNum.originalIndex);
+      assignments[idx] = byNum.originalIndex;
+    }
+  });
+
+  // Pass 3: Positional order fallback (remaining naturally-sorted files -> remaining rows)
+  const remaining = sorted.filter(f => !used.has(f.originalIndex));
+  let cursor = 0;
+  for (let idx = 0; idx < rows.length; idx++) {
+    if (assignments[idx] !== null) continue;
+    if (cursor >= remaining.length) break;
+    assignments[idx] = remaining[cursor].originalIndex;
+    used.add(remaining[cursor].originalIndex);
+    cursor++;
+  }
+
+  return assignments;
+}
