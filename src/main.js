@@ -1147,11 +1147,11 @@ async function convertDetectedBlockToField(block) {
       block,
     );
     const padX = Math.max(12, block.width * 0.15);
-    const x = Math.max(0, Math.round(block.left - padX * 0.5));
-    const width = Math.min(Math.round(template.width - x), Math.max(40, Math.round(block.width + padX)));
-    const y = Math.max(0, Math.min(template.height, Math.round(block.top + block.height / 2)));
+    const x = Math.max(0, Math.min(Math.floor(template.width - 2), Math.floor(block.left - padX * 0.5)));
+    const width = Math.max(1, Math.min(Math.floor(template.width - x), Math.max(40, Math.round(block.width + padX))));
+    const y = Math.max(0, Math.min(Math.floor(template.height), Math.round(block.top + block.height / 2)));
     const field = newField({
-      label: inferFieldLabel(block.text, template.fields),
+      label: inferFieldLabel(block.text, template.fields).slice(0, 100),
       x,
       y,
       width,
@@ -1160,7 +1160,7 @@ async function convertDetectedBlockToField(block) {
       align: 'left',
       font: block.font === 'sans' ? 'sans' : 'serif',
       required: false,
-      defaultValue: block.text,
+      defaultValue: String(block.text ?? '').slice(0, 1000),
     });
     detectedBlocks = detectedBlocks.filter(b => b.id !== block.id);
     hoveredBlock = null;
@@ -1228,11 +1228,11 @@ async function magicConvertAll() {
       const info = classifyDetectedBlock(block, template.width, template.height, existingLabels);
       existingLabels.push(info.label);
       const padX = Math.max(12, block.width * 0.16);
-      const x = Math.max(0, Math.round(block.left - padX * 0.5));
-      const width = Math.min(Math.round(template.width - x), Math.max(40, Math.round(block.width + padX)));
-      const y = Math.max(0, Math.min(template.height, Math.round(block.top + block.height / 2)));
+      const x = Math.max(0, Math.min(Math.floor(template.width - 2), Math.floor(block.left - padX * 0.5)));
+      const width = Math.max(1, Math.min(Math.floor(template.width - x), Math.max(40, Math.round(block.width + padX))));
+      const y = Math.max(0, Math.min(Math.floor(template.height), Math.round(block.top + block.height / 2)));
       return newField({
-        label: info.label,
+        label: String(info.label || 'Text').slice(0, 100),
         x,
         y,
         width,
@@ -1244,7 +1244,7 @@ async function magicConvertAll() {
         italic: block.italic ? true : undefined,
         fixed: info.fixed ? true : undefined,
         required: false,
-        defaultValue: block.text,
+        defaultValue: String(block.text ?? '').slice(0, 1000),
       });
     });
 
@@ -1262,7 +1262,8 @@ async function magicConvertAll() {
     updatePreview();
     notice(`Converted ${convertedFields.length} text block${convertedFields.length === 1 ? '' : 's'} into editable layers. Press Ctrl+Z to undo.`);
   } catch (error) {
-    notice(error.message, true);
+    console.error('Magic Convert error:', error);
+    notice(error?.message || 'Magic Convert failed.', true);
   } finally {
     scanningText = false;
     syncCanvasToolbar();

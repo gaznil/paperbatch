@@ -167,11 +167,11 @@ export async function scanTemplateImage(template, onProgress = () => {}) {
 
   onProgress(0.05);
   const { createWorker } = await import('tesseract.js');
-  const baseUrl = new URL('./ocr/', window.location.href).href;
+  const baseDir = new URL('./ocr/', window.location.href).href.replace(/\/$/, '');
   const worker = await createWorker('eng', 1, {
-    workerPath: `${baseUrl}worker.min.js`,
-    corePath: baseUrl,
-    langPath: baseUrl,
+    workerPath: `${baseDir}/worker.min.js`,
+    corePath: baseDir,
+    langPath: baseDir,
     logger: info => {
       if (info.status === 'recognizing text' && typeof info.progress === 'number') {
         onProgress(0.15 + info.progress * 0.85);
@@ -179,12 +179,27 @@ export async function scanTemplateImage(template, onProgress = () => {}) {
     },
   });
 
-  try {
-    const result = await worker.recognize(canvas, {}, { blocks: true });
+  const extractLinesFromResult = result => {
     const nestedLines = (result?.data?.blocks ?? [])
       .flatMap(b => b.paragraphs ?? [])
       .flatMap(p => p.lines ?? []);
-    const rawLines = nestedLines.length ? nestedLines : (result?.data?.lines ?? []);
+    return nestedLines.length ? nestedLines : (result?.data?.lines ?? []);
+  };
+
+  try {
+    const pngUrl = canvas.toDataURL('image/png');
+    let rawLines = extractLinesFromResult(await worker.recognize(pngUrl, {}, { blocks: true }));
+    if (!rawLines.length) {
+      const hcCanvas = document.createElement('canvas');
+      hcCanvas.width = canvas.width;
+      hcCanvas.height = canvas.height;
+      const hctx = hcCanvas.getContext('2d');
+      hctx.filter = 'grayscale(1) contrast(1.8)';
+      hctx.drawImage(canvas, 0, 0);
+      rawLines = extractLinesFromResult(await worker.recognize(hcCanvas.toDataURL('image/png'), {}, { blocks: true }));
+      hcCanvas.width = 1;
+      hcCanvas.height = 1;
+    }
     const blocks = [];
     for (const line of rawLines) {
       const text = String(line.text ?? '').replace(/\s+/g, ' ').trim();
