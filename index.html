@@ -39,7 +39,7 @@
           </div>
           <div class="actions">
             <button id="new-template" class="button plain" type="button">New template</button>
-            <button id="from-image" class="button plain" type="button">From image</button>
+            <button id="from-image" class="button plain" type="button">Edit PDF / Image</button>
             <button id="import-template" class="button plain" type="button">Import template</button>
             <button id="share" class="button" type="button">Share template</button>
           </div>
@@ -71,6 +71,11 @@
 
             <div class="canvas-toolbar" id="canvas-toolbar" hidden role="toolbar" aria-label="Canvas field tools">
               <div class="tb-group">
+                <button id="magic-convert-btn" class="tb-btn tb-magic-all" type="button" title="Convert all text on this image or PDF into editable layers in one click">Magic Convert</button>
+                <button id="scan-text-btn" class="tb-btn tb-magic" type="button" aria-pressed="false" title="Detect text on this PDF or image so you can click individual lines to edit">Pick text</button>
+              </div>
+              <div class="tb-sep" aria-hidden="true"></div>
+              <div class="tb-group">
                 <button id="tb-center-h" class="tb-btn" type="button" title="Center horizontally on page">Center H</button>
                 <button id="tb-center-v" class="tb-btn" type="button" title="Center vertically on page">Center V</button>
               </div>
@@ -95,6 +100,7 @@
             <div class="drawing" id="canvas-stage">
               <div class="paper-wrap">
                 <canvas id="paper" role="img" aria-label="Document preview"></canvas>
+                <input id="inline-text-editor" class="inline-text-editor" type="text" hidden aria-label="Edit text inline">
               </div>
               <div class="drop-cue" id="art-drop-cue" hidden>Drop PNG, JPEG, or PDF artwork</div>
             </div>
@@ -185,6 +191,8 @@
               <div class="panel-row fields-heading-clean">
                 <h3>Fields and text</h3>
                 <div class="actions">
+                  <button id="add-shape" class="text-button" type="button">+ Shape</button>
+                  <button id="add-qr" class="text-button" type="button">+ QR</button>
                   <button id="add-photo" class="text-button" type="button">+ Photo</button>
                   <button id="add-text" class="text-button" type="button">+ Fixed text</button>
                   <button id="add-field" class="text-button" type="button">+ Field</button>

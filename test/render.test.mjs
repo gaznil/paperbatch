@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { documentNames, inspectRecords } from '../src/render.js';
+import { classifyDetectedBlock, extractPdfTextLines } from '../src/ocr.js';
 
 const template = {
   title: 'Sample',
@@ -52,4 +53,37 @@ test('the first variable field supplies the filename when fixed blocks come firs
     fields: [{ id: 'heading', fixed: true, defaultValue: 'Workshop' }, ...template.fields],
   };
   assert.deepEqual(documentNames(withHeading, [{ fullName: 'Example A' }]), ['Example-A.pdf']);
+});
+
+test('PDF text spans on the same baseline merge into clickable line blocks', () => {
+  const viewport = { convertToViewportPoint: (x, y) => [x, 600 - y] };
+  const lines = extractPdfTextLines({
+    items: [
+      { str: 'ACU. PR.', transform: [1, 0, 0, 18, 100, 400], width: 70, height: 18, fontName: 'Times-Bold' },
+      { str: 'RAMSEENA. K', transform: [1, 0, 0, 18, 178, 400], width: 110, height: 18, fontName: 'Times-Bold' },
+      { str: '11 APRIL 2026', transform: [1, 0, 0, 12, 100, 200], width: 85, height: 12, fontName: 'Helvetica' },
+    ],
+  }, viewport);
+  assert.equal(lines.length, 2);
+  assert.equal(lines[0].text, 'ACU. PR. RAMSEENA. K');
+  assert.equal(lines[0].font, 'serif');
+  assert.equal(lines[1].text, '11 APRIL 2026');
+  assert.equal(lines[1].font, 'sans');
+});
+
+test('classifyDetectedBlock separates dynamic placeholders/dates/names from static headings', () => {
+  const heading = classifyDetectedBlock({ text: 'CERTIFICATE OF COMPLETION', left: 180, width: 430, top: 80, size: 18 }, 792, 612);
+  assert.equal(heading.fixed, true);
+
+  const name = classifyDetectedBlock({ text: 'Alex Morgan', left: 260, width: 272, top: 280, size: 36 }, 792, 612);
+  assert.equal(name.fixed, false);
+  assert.equal(name.label, 'Name');
+
+  const date = classifyDetectedBlock({ text: '11/04/2026', left: 100, width: 90, top: 480, size: 12 }, 792, 612);
+  assert.equal(date.fixed, false);
+  assert.equal(date.label, 'Date');
+
+  const token = classifyDetectedBlock({ text: '{{Student Email}}', left: 120, width: 160, top: 340, size: 14 }, 792, 612);
+  assert.equal(token.fixed, false);
+  assert.equal(token.label, 'Student Email');
 });

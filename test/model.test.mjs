@@ -64,3 +64,21 @@ test('image photo fields validate dimensions, fit mode, and embedded photo data'
     fields: [{ ...draft.fields[0], defaultValue: 'https://example.invalid/photo.jpg' }],
   }), /artwork/i);
 });
+
+test('qr, shape, autoFit, and uppercase fields validate and round-trip cleanly', () => {
+  assert.equal(model.demos.length, 5);
+  const draft = model.newTemplate({
+    fields: [
+      model.newField({ id: 'qr-1', kind: 'qr', width: 96, height: 96, defaultValue: 'https://gaznil.github.io/paperbatch/' }),
+      model.newField({ id: 'shp-1', kind: 'shape', shape: 'circle', width: 80, height: 80, fill: '#154c3a', stroke: 'none', strokeWidth: 0, radius: 0, opacity: 0.5 }),
+      model.newField({ id: 'txt-1', autoFit: true, uppercase: true, defaultValue: 'VIP Guest' }),
+    ],
+  });
+  const validated = model.validateTemplate(draft);
+  assert.equal(validated.fields[0].kind, 'qr');
+  assert.equal(validated.fields[1].kind, 'shape');
+  assert.equal(validated.fields[1].shape, 'circle');
+  assert.equal(validated.fields[1].fixed, true);
+  assert.equal(validated.fields[2].autoFit, true);
+  assert.equal(validated.fields[2].uppercase, true);
+});

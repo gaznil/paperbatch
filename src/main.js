@@ -3,6 +3,7 @@ import { demos, fileStem, newField, newTemplate, validateTemplate } from './mode
 import { autoMap, incrementSequence, isSequenceField, mapRows, parsePasted, readDataFile } from './data.mjs';
 import { decodeLink, encodeLink, exportBundle, parseImportPayload } from './share.mjs';
 import { drawDocument, fieldBounds, findIssues, outputDocuments, outputImage, prepareArtwork, preparePhoto } from './render.js';
+import { classifyDetectedBlock, eraseTextBoxAndSampleInk, eraseTextRegions, getCachedBlocks, scanTemplateImage } from './ocr.js';
 
 const $ = id => document.getElementById(id);
 const storageKey = 'paperbatch-templates-v1';
@@ -22,6 +23,10 @@ let mode = 'generate';
 let source = 'single';
 let activeField = null;
 let hoveredField = null;
+let detectedBlocks = [];
+let hoveredBlock = null;
+let scanOverlayActive = false;
+let scanningText = false;
 let designSample = false;
 let records = [];
 let rawRecords = [];
@@ -87,6 +92,7 @@ function applySnapshot(snapshot) {
   if (!template.fields.some(f => f.id === activeField)) {
     activeField = template.fields[0]?.id ?? null;
   }
+  detectedBlocks = getCachedBlocks(template.background?.data) || [];
   persist();
   renderLibrary();
   renderDesign();
@@ -233,6 +239,9 @@ function openTemplate(next, nextMode = mode) {
   template = next;
   activeField = next.fields[0]?.id ?? null;
   hoveredField = null;
+  detectedBlocks = getCachedBlocks(next.background?.data) || [];
+  hoveredBlock = null;
+  scanOverlayActive = false;
   clearInputs();
   const draft = !shared && drafts.get(next.id);
   if (draft) {
@@ -324,7 +333,7 @@ function displayMapping(table) {
     $('mapping').hidden = true;
     return;
   }
-  const editableFields = template.fields.filter(field => !field.fixed && field.kind !== 'image');
+  const editableFields = template.fields.filter(field => !field.fixed && field.kind !== 'image' && field.kind !== 'shape');
   const key = JSON.stringify([template.id, source, table.headers, editableFields.map(({ id, label }) => [id, label])]);
   if (key === mappingKey) {
     $('mapping').hidden = false;
@@ -366,7 +375,7 @@ function applyBatchAdjustments(baseRows) {
 
 function renderBatchTools() {
   const container = $('batch-tools');
-  const editableFields = template.fields.filter(f => !f.fixed && f.kind !== 'image');
+  const editableFields = template.fields.filter(f => !f.fixed && f.kind !== 'image' && f.kind !== 'shape');
   const shouldShow = source !== 'single' && rawRecords.length >= 1 && editableFields.length > 1;
   if (!shouldShow) {
     container.hidden = true;
@@ -440,7 +449,7 @@ function updateGenerated() {
     $(`data-${input}`).hidden = input !== source;
     document.querySelector(`[data-input="${input}"]`).setAttribute('aria-pressed', String(input === source));
   }
-  const editableFields = template.fields.filter(field => !field.fixed && field.kind !== 'image');
+  const editableFields = template.fields.filter(field => !field.fixed && field.kind !== 'image' && field.kind !== 'shape');
   $('paste-help').textContent = editableFields.length <= 1
     ? 'One name per line, or paste a table.'
     : 'Paste names, a table, or type: names: Ali, Sara / date: 11 April 2026 / cert: MTC-001';
@@ -534,9 +543,10 @@ function updatePreview() {
       ? sampleRecordFor(template)
       : records[selectedRecord] ?? {};
   $('document-size').textContent = `${Math.round(template.width)} × ${Math.round(template.height)} pt`;
-  $('preview-note').textContent = isDesign ? 'Drag to move, drag corners to resize, or double-click to edit.'
+  $('preview-note').textContent = isDesign
+    ? (scanOverlayActive ? 'Click any highlighted text on the document to edit it.' : 'Drag to move, drag corners to resize, or double-click to edit.')
     : blank && template.demo ? 'Fictional sample preview' : records.length ? 'Preview of the current document' : 'Add data to preview a document.';
-  $('paper').classList.toggle('placing', isDesign && !!activeField && !dragState && !hoveredField);
+  $('paper').classList.toggle('placing', isDesign && !!activeField && !dragState && !hoveredField && !hoveredBlock);
   const canvas = document.createElement('canvas');
   const dpr = Math.min(2.5, window.devicePixelRatio || 1);
   const scale = Math.min(2.5, (1200 * dpr) / Math.max(template.width, template.height));
@@ -547,6 +557,8 @@ function updatePreview() {
     hovered: isDesign && !dragState ? hoveredField : null,
     snapLines: isDesign ? snapLines : [],
     badgeText: isDesign ? badgeText : '',
+    detectedBlocks: isDesign && scanOverlayActive ? detectedBlocks : [],
+    hoveredBlock: isDesign && scanOverlayActive && !dragState ? hoveredBlock : null,
   })
     .then(() => {
       if (sequence !== previewSequence) return;
@@ -588,15 +600,19 @@ function moveFieldLayer(delta) {
   updatePreview();
 }
 
+function isBoxField(field) {
+  return field?.kind === 'image' || field?.kind === 'qr' || field?.kind === 'shape';
+}
+
 function duplicateActiveField() {
   const field = template.fields.find(f => f.id === activeField);
   if (!field || template.fields.length >= 100) return;
-  const isImage = field.kind === 'image';
+  const isBox = isBoxField(field);
   const copy = newField({
     ...field,
     id: newField().id,
     label: `${field.label} copy`.slice(0, 100),
-    y: Math.min(template.height - (isImage ? (field.height ?? 120) : 0), Math.round(field.y + Math.max(18, field.size * 0.9))),
+    y: Math.min(template.height - (isBox ? (field.height ?? 120) : 0), Math.round(field.y + Math.max(18, field.size * 0.9))),
   });
   activeField = copy.id;
   saveTemplate({ ...template, fields: [...template.fields, copy] });
@@ -616,22 +632,31 @@ function syncCanvasToolbar() {
   const field = template.fields.find(item => item.id === activeField);
   const idx = template.fields.findIndex(item => item.id === activeField);
   const hasField = Boolean(field);
-  const isImage = field?.kind === 'image';
+  const isBox = isBoxField(field);
 
   $('tb-center-h').disabled = !hasField;
   $('tb-center-v').disabled = !hasField;
-  $('tb-size-down').disabled = !hasField || isImage;
-  $('tb-size-up').disabled = !hasField || isImage;
-  $('tb-bold').disabled = !hasField || isImage;
-  $('tb-italic').disabled = !hasField || isImage;
-  $('tb-bold').setAttribute('aria-pressed', String(!isImage && field?.weight === 'bold'));
-  $('tb-italic').setAttribute('aria-pressed', String(!isImage && field?.italic === true));
-  $('tb-text-tools').hidden = isImage;
+  $('tb-size-down').disabled = !hasField || isBox;
+  $('tb-size-up').disabled = !hasField || isBox;
+  $('tb-bold').disabled = !hasField || isBox;
+  $('tb-italic').disabled = !hasField || isBox;
+  $('tb-bold').setAttribute('aria-pressed', String(!isBox && field?.weight === 'bold'));
+  $('tb-italic').setAttribute('aria-pressed', String(!isBox && field?.italic === true));
+  $('tb-text-tools').hidden = isBox;
   $('tb-layer-up').disabled = !hasField || idx >= template.fields.length - 1;
   $('tb-layer-down').disabled = !hasField || idx <= 0;
   $('tb-dup').disabled = !hasField || template.fields.length >= 100;
   $('tb-del').disabled = !hasField;
   $('design-sample-toggle').setAttribute('aria-pressed', String(designSample));
+  const scanBtn = $('scan-text-btn');
+  scanBtn.disabled = !template.background || scanningText;
+  scanBtn.setAttribute('aria-pressed', String(scanOverlayActive));
+  const magicBtn = $('magic-convert-btn');
+  magicBtn.disabled = !template.background || scanningText;
+  if (!scanningText) {
+    scanBtn.textContent = scanOverlayActive ? 'Hide clickable text' : 'Pick text';
+    magicBtn.textContent = 'Magic Convert';
+  }
 }
 
 function syncPageSizeSelect() {
@@ -649,13 +674,15 @@ function renderDesign() {
   $('add-field').disabled = template.fields.length >= 100;
   $('add-text').disabled = template.fields.length >= 100;
   $('add-photo').disabled = template.fields.length >= 100;
+  $('add-qr').disabled = template.fields.length >= 100;
+  $('add-shape').disabled = template.fields.length >= 100;
 
   $('fields').replaceChildren(...template.fields.map(field => {
     const button = document.createElement('button');
     button.type = 'button';
     const badge = document.createElement('span');
     badge.className = 'field-badge';
-    badge.textContent = field.kind === 'image' ? 'IMG' : field.fixed ? 'FIX' : 'TXT';
+    badge.textContent = field.kind === 'image' ? 'IMG' : field.kind === 'qr' ? 'QR' : field.kind === 'shape' ? 'SHP' : field.fixed ? 'FIX' : 'TXT';
     const text = document.createElement('span');
     text.textContent = field.label;
     button.append(badge, text);
@@ -676,6 +703,8 @@ function renderDesign() {
   if (!field) return;
 
   const isImage = field.kind === 'image';
+  const isQr = field.kind === 'qr';
+  const isShape = field.kind === 'shape';
   const grid = document.createElement('div');
   grid.className = 'field-grid';
 
@@ -688,6 +717,28 @@ function renderDesign() {
       selectControl('Photo fit', [['cover', 'Fill frame (crop)'], ['contain', 'Fit inside']], field.imageFit ?? 'cover', fit => editField({ imageFit: fit === 'contain' ? 'contain' : undefined })),
       control('Required', 'checkbox', field.required, required => editField({ required })),
     );
+  } else if (isQr) {
+    grid.append(
+      control('Left position (pt)', 'number', Math.round(field.x), x => editField({ x }, { refresh: true }), { min: 0, max: Math.max(0, Math.round(template.width - field.width)), step: 'any' }),
+      control('Top position (pt)', 'number', Math.round(field.y), y => editField({ y }, { refresh: true }), { min: 0, max: Math.max(0, Math.round(template.height - (field.height ?? 96))), step: 'any' }),
+      control('Width (pt)', 'number', Math.round(field.width), width => editField({ width }, { refresh: true }), { min: 16, max: Math.max(16, Math.round(template.width - field.x)), step: 'any' }),
+      control('Height (pt)', 'number', Math.round(field.height ?? 96), height => editField({ height }, { refresh: true }), { min: 16, max: Math.max(16, Math.round(template.height - field.y)), step: 'any' }),
+      control('QR color', 'color', field.color, color => editField({ color })),
+      control('Required', 'checkbox', field.required, required => editField({ required })),
+    );
+  } else if (isShape) {
+    grid.append(
+      selectControl('Shape', [['rect', 'Rectangle'], ['circle', 'Circle / Oval'], ['line', 'Line']], field.shape ?? 'rect', shape => editField({ shape }, { refresh: true })),
+      control('Left position (pt)', 'number', Math.round(field.x), x => editField({ x }, { refresh: true }), { min: 0, max: Math.max(0, Math.round(template.width - field.width)), step: 'any' }),
+      control('Top position (pt)', 'number', Math.round(field.y), y => editField({ y }, { refresh: true }), { min: 0, max: Math.max(0, Math.round(template.height - (field.height ?? 80))), step: 'any' }),
+      control('Width (pt)', 'number', Math.round(field.width), width => editField({ width }, { refresh: true }), { min: 4, max: Math.max(4, Math.round(template.width - field.x)), step: 'any' }),
+      control('Height (pt)', 'number', Math.round(field.height ?? 80), height => editField({ height }, { refresh: true }), { min: 1, max: Math.max(1, Math.round(template.height - field.y)), step: 'any' }),
+      control('Fill color', 'color', field.fill && field.fill !== 'none' ? field.fill : '#e8f0ec', fill => editField({ fill })),
+      control('Stroke color', 'color', field.stroke && field.stroke !== 'none' ? field.stroke : '#154c3a', stroke => editField({ stroke })),
+      control('Stroke width', 'number', field.strokeWidth ?? 1.5, strokeWidth => editField({ strokeWidth }), { min: 0, max: 40, step: 0.5 }),
+      control('Corner radius', 'number', field.radius ?? 8, radius => editField({ radius }), { min: 0, max: 200, step: 1 }),
+      control('Opacity', 'number', field.opacity ?? 1, opacity => editField({ opacity }), { min: 0.05, max: 1, step: 0.05 }),
+    );
   } else {
     grid.append(
       control('Left position (pt)', 'number', Math.round(field.x), x => editField({ x }, { refresh: true }), { min: 0, max: Math.max(0, Math.round(template.width - field.width)), step: 'any' }),
@@ -696,6 +747,8 @@ function renderDesign() {
       control('Text size (pt)', 'number', Math.round(field.size), size => editField({ size }, { refresh: true }), { min: 4, max: 240, step: 'any' }),
       selectControl('Typeface', [['serif', 'Serif'], ['sans', 'Sans serif']], field.font, font => editField({ font })),
       control('Text color', 'color', field.color, color => editField({ color })),
+      control('Auto-fit text', 'checkbox', Boolean(field.autoFit), autoFit => editField({ autoFit: autoFit || undefined })),
+      control('Uppercase', 'checkbox', Boolean(field.uppercase), uppercase => editField({ uppercase: uppercase || undefined })),
     );
     if (!field.fixed) grid.append(control('Required', 'checkbox', field.required, required => editField({ required })));
   }
@@ -737,6 +790,21 @@ function renderDesign() {
       grid,
       footerActions,
     );
+  } else if (isQr) {
+    const qrInput = control('Default QR URL or text', 'text', field.defaultValue, defaultValue => editField({ defaultValue }, { recordHistory: false }), { maxLength: 1000 });
+    qrInput.querySelector('input').dataset.fieldValue = '1';
+    const batchBtn = document.createElement('button');
+    batchBtn.type = 'button';
+    batchBtn.className = 'chip-btn';
+    batchBtn.textContent = 'Use in batch';
+    batchBtn.setAttribute('aria-pressed', String(!field.fixed));
+    batchBtn.addEventListener('click', () => editField({ fixed: field.fixed ? undefined : true }, { refresh: true }));
+    const chipRow = document.createElement('div');
+    chipRow.className = 'toggle-chip-row';
+    chipRow.append(batchBtn);
+    editor.append(labelInput, qrInput, chipRow, grid, footerActions);
+  } else if (isShape) {
+    editor.append(labelInput, grid, footerActions);
   } else {
     const valueInput = control(field.fixed ? 'Text' : 'Default value', 'text', field.defaultValue, defaultValue => editField({ defaultValue }, { recordHistory: false }), { maxLength: 1000 });
     valueInput.querySelector('input').dataset.fieldValue = '1';
@@ -774,7 +842,14 @@ function renderDesign() {
     italicBtn.setAttribute('aria-pressed', String(field.italic === true));
     italicBtn.addEventListener('click', () => editField({ italic: field.italic ? undefined : true }, { refresh: true }));
 
-    chipRow.append(boldBtn, italicBtn);
+    const batchBtn = document.createElement('button');
+    batchBtn.type = 'button';
+    batchBtn.className = 'chip-btn';
+    batchBtn.textContent = 'Use in batch';
+    batchBtn.setAttribute('aria-pressed', String(!field.fixed));
+    batchBtn.addEventListener('click', () => editField({ fixed: field.fixed ? undefined : true }, { refresh: true }));
+
+    chipRow.append(boldBtn, italicBtn, batchBtn);
     styleBar.append(alignGroup, chipRow);
 
     editor.append(labelInput, valueInput, styleBar, grid, footerActions);
@@ -842,20 +917,24 @@ async function handleArtworkFile(file) {
     } : {}),
   }));
   saveTemplate({ ...template, ...artwork, fields });
+  detectedBlocks = getCachedBlocks(artwork.background.data) || [];
+  hoveredBlock = null;
+  scanOverlayActive = detectedBlocks.length > 0;
   renderDesign();
   updatePreview();
-  notice('Artwork added.');
+  notice(scanOverlayActive ? 'Artwork added. Click any highlighted text to edit it.' : 'Artwork added.');
 }
 
 async function handleImageToTemplate(file) {
   if (!file) return;
-  notice('Creating template from image…');
+  notice('Opening document…');
   const artwork = await prepareArtwork(file);
-  const stem = file.name.replace(/\.[^.]+$/, '').trim() || 'Image template';
+  const stem = file.name.replace(/\.[^.]+$/, '').trim() || 'Document template';
+  const pdfBlocks = getCachedBlocks(artwork.background.data) || [];
   const starter = newTemplate({
     title: stem.slice(0, 120),
     ...artwork,
-    fields: [
+    fields: pdfBlocks.length ? [] : [
       newField({
         label: 'Name',
         x: Math.round(artwork.width * 0.15),
@@ -866,7 +945,15 @@ async function handleImageToTemplate(file) {
     ],
   });
   addTemplate(starter, 'design');
-  notice('Template created from image. Drag the Name field or add more fields.');
+  if (pdfBlocks.length) {
+    detectedBlocks = pdfBlocks;
+    scanOverlayActive = true;
+    renderDesign();
+    updatePreview();
+    notice(`Detected ${pdfBlocks.length} clickable text lines. Click any text to edit it.`);
+  } else {
+    notice('Document opened. Click "Make text editable" to convert text into clickable fields.');
+  }
 }
 
 async function handleSpreadsheetFile(file) {
@@ -900,7 +987,7 @@ function hitTestCanvas(ptX, ptY, ptPerPx, pointerType = 'mouse') {
     const B = box.top + box.height;
     const midY = (T + B) / 2;
     const midX = (L + R) / 2;
-    const isImage = selected.kind === 'image';
+    const isImage = isBoxField(selected);
 
     if (Math.hypot(ptX - L, ptY - T) <= tol) return { kind: 'corner-tl', field: selected };
     if (Math.hypot(ptX - R, ptY - T) <= tol) return { kind: 'corner-tr', field: selected };
@@ -933,7 +1020,7 @@ function collectSnapTargets(excludeId) {
     const b = fieldBounds(f);
     xs.push(b.left, b.left + b.width / 2, b.left + b.width);
     ys.push(b.top + b.height / 2);
-    if (f.kind === 'image') ys.push(b.top, b.top + b.height);
+    if (isBoxField(f)) ys.push(b.top, b.top + b.height);
   }
   return { xs, ys };
 }
@@ -955,7 +1042,7 @@ function findBestSnap(candidates, targets, threshold = 4.5) {
   return targetPos !== null ? { delta, targetPos } : null;
 }
 
-function setHoverCursor(hit) {
+function setHoverCursor(hit, blockHit = null) {
   const p = $('paper');
   const k = hit?.kind;
   p.classList.toggle('can-nwse', k === 'corner-tl' || k === 'corner-br');
@@ -963,6 +1050,165 @@ function setHoverCursor(hit) {
   p.classList.toggle('can-resize', k === 'resize-left' || k === 'resize-right');
   p.classList.toggle('can-ns', k === 'resize-top' || k === 'resize-bottom');
   p.classList.toggle('can-grab', k === 'move');
+  p.classList.toggle('can-click-text', !hit && Boolean(blockHit));
+}
+
+function hitTestDetectedBlock(ptX, ptY) {
+  if (!scanOverlayActive || !detectedBlocks.length) return null;
+  for (let i = detectedBlocks.length - 1; i >= 0; i--) {
+    const b = detectedBlocks[i];
+    if (ptX >= b.left - 3 && ptX <= b.left + b.width + 3 && ptY >= b.top - 3 && ptY <= b.top + b.height + 3) {
+      return b;
+    }
+  }
+  return null;
+}
+
+function inferFieldLabel(text, existingFields) {
+  if (/\b\d{1,2}[\/\-.]\d{1,2}[\/\-.]\d{2,4}\b|\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+\d{4}\b/i.test(text)) {
+    return 'Date';
+  }
+  if (/^[A-Z]{2,6}[-/]\w+[-/]\d+/i.test(text.trim())) {
+    return 'Certificate No.';
+  }
+  if (!existingFields.some(f => !f.fixed && f.kind !== 'image' && /^name$/i.test(f.label))) {
+    return 'Name';
+  }
+  return `Text ${existingFields.length + 1}`.slice(0, 100);
+}
+
+async function convertDetectedBlockToField(block) {
+  if (!template.background?.data || template.fields.length >= 100) return;
+  try {
+    notice('Converting text to editable field…');
+    const { backgroundDataUrl, color } = await eraseTextBoxAndSampleInk(
+      template.background.data,
+      template.width,
+      template.height,
+      block,
+    );
+    const padX = Math.max(12, block.width * 0.15);
+    const x = Math.max(0, Math.round(block.left - padX * 0.5));
+    const width = Math.min(Math.round(template.width - x), Math.max(40, Math.round(block.width + padX)));
+    const y = Math.max(0, Math.min(template.height, Math.round(block.top + block.height / 2)));
+    const field = newField({
+      label: inferFieldLabel(block.text, template.fields),
+      x,
+      y,
+      width,
+      size: Math.max(6, Math.min(200, Math.round(block.size))),
+      color,
+      align: 'left',
+      font: block.font === 'sans' ? 'sans' : 'serif',
+      required: false,
+      defaultValue: block.text,
+    });
+    detectedBlocks = detectedBlocks.filter(b => b.id !== block.id);
+    hoveredBlock = null;
+    activeField = field.id;
+    const isOnlyBlankStarter = template.fields.length === 1
+      && template.fields[0].label === 'Name'
+      && !template.fields[0].defaultValue
+      && !template.fields[0].fixed;
+    const nextFields = isOnlyBlankStarter ? [field] : [...template.fields, field];
+    saveTemplate({
+      ...template,
+      background: { type: 'image/jpeg', data: backgroundDataUrl },
+      fields: nextFields,
+    });
+    renderDesign();
+    updatePreview();
+    notice(`"${block.text}" is now editable.`);
+    const valueInput = $('field-editor').querySelector('[data-field-value]');
+    if (valueInput) {
+      valueInput.focus();
+      valueInput.select();
+    }
+  } catch (error) {
+    notice(error.message, true);
+  }
+}
+
+async function magicConvertAll() {
+  if (!template.background?.data || scanningText) return;
+  scanningText = true;
+  const magicBtn = $('magic-convert-btn');
+  magicBtn.textContent = 'Converting…';
+  syncCanvasToolbar();
+  try {
+    let blocks = detectedBlocks.length ? detectedBlocks : await scanTemplateImage(template, pct => {
+      magicBtn.textContent = `Converting… ${Math.round(pct * 100)}%`;
+    });
+    if (!blocks.length) {
+      notice('No readable text detected on this image.');
+      return;
+    }
+
+    const isOnlyBlankStarter = template.fields.length === 1
+      && template.fields[0].label === 'Name'
+      && !template.fields[0].defaultValue
+      && !template.fields[0].fixed;
+    const baseFields = isOnlyBlankStarter ? [] : template.fields;
+    const room = Math.max(0, 100 - baseFields.length);
+    const targetBlocks = blocks.slice(0, room);
+    if (!targetBlocks.length) {
+      notice('Field limit reached (100 fields max).', true);
+      return;
+    }
+
+    magicBtn.textContent = 'Lifting layers…';
+    const { backgroundDataUrl, colors } = await eraseTextRegions(
+      template.background.data,
+      template.width,
+      template.height,
+      targetBlocks,
+    );
+
+    const existingLabels = baseFields.map(f => f.label);
+    const convertedFields = targetBlocks.map((block, index) => {
+      const info = classifyDetectedBlock(block, template.width, template.height, existingLabels);
+      existingLabels.push(info.label);
+      const padX = Math.max(12, block.width * 0.16);
+      const x = Math.max(0, Math.round(block.left - padX * 0.5));
+      const width = Math.min(Math.round(template.width - x), Math.max(40, Math.round(block.width + padX)));
+      const y = Math.max(0, Math.min(template.height, Math.round(block.top + block.height / 2)));
+      return newField({
+        label: info.label,
+        x,
+        y,
+        width,
+        size: Math.max(6, Math.min(200, Math.round(block.size))),
+        color: colors[index] || block.color || '#18332d',
+        align: info.align,
+        font: block.font === 'serif' ? 'serif' : 'sans',
+        weight: block.bold ? 'bold' : undefined,
+        italic: block.italic ? true : undefined,
+        fixed: info.fixed ? true : undefined,
+        required: false,
+        defaultValue: block.text,
+      });
+    });
+
+    detectedBlocks = [];
+    hoveredBlock = null;
+    scanOverlayActive = false;
+    activeField = convertedFields[0]?.id ?? null;
+
+    saveTemplate({
+      ...template,
+      background: { type: 'image/jpeg', data: backgroundDataUrl },
+      fields: [...baseFields, ...convertedFields],
+    });
+    renderDesign();
+    updatePreview();
+    notice(`Converted ${convertedFields.length} text block${convertedFields.length === 1 ? '' : 's'} into editable layers. Press Ctrl+Z to undo.`);
+  } catch (error) {
+    notice(error.message, true);
+  } finally {
+    scanningText = false;
+    syncCanvasToolbar();
+    updatePreview();
+  }
 }
 
 $('paper').addEventListener('pointerdown', event => {
@@ -970,10 +1216,16 @@ $('paper').addEventListener('pointerdown', event => {
   const { ptX, ptY, ptPerPx } = canvasPoint(event);
   const hit = hitTestCanvas(ptX, ptY, ptPerPx, event.pointerType);
   if (!hit) {
+    const blockHit = hitTestDetectedBlock(ptX, ptY);
+    if (blockHit) {
+      event.preventDefault();
+      convertDetectedBlockToField(blockHit);
+      return;
+    }
     if (!activeField) return;
     const field = template.fields.find(item => item.id === activeField);
     if (!field) return;
-    const isImage = field.kind === 'image';
+    const isImage = isBoxField(field);
     editField({
       x: Math.max(0, Math.min(template.width - field.width, Math.round(ptX - field.width / 2))),
       y: Math.max(0, Math.min(isImage ? template.height - (field.height ?? 120) : template.height, Math.round(isImage ? ptY - (field.height ?? 120) / 2 : ptY))),
@@ -997,7 +1249,7 @@ $('paper').addEventListener('pointerdown', event => {
     origWidth: hit.field.width,
     origHeight: hit.field.height ?? 120,
     origSize: hit.field.size,
-    isImage: hit.field.kind === 'image',
+    isImage: isBoxField(hit.field),
     targets: collectSnapTargets(hit.field.id),
     snapshot: structuredClone(template),
     moved: false,
@@ -1010,10 +1262,13 @@ $('paper').addEventListener('pointermove', event => {
   const { ptX, ptY, ptPerPx } = canvasPoint(event);
   if (!dragState) {
     const hit = hitTestCanvas(ptX, ptY, ptPerPx, event.pointerType);
+    const blockHit = hit ? null : hitTestDetectedBlock(ptX, ptY);
     const nextHover = hit?.field?.id ?? null;
-    setHoverCursor(hit);
-    if (nextHover !== hoveredField) {
+    const nextBlockHover = blockHit?.id ?? null;
+    setHoverCursor(hit, blockHit);
+    if (nextHover !== hoveredField || nextBlockHover !== hoveredBlock) {
       hoveredField = nextHover;
+      hoveredBlock = nextBlockHover;
       updatePreview();
     }
     return;
@@ -1126,6 +1381,61 @@ $('paper').addEventListener('pointerleave', () => {
   }
 });
 
+let inlineEditingFieldId = null;
+
+function closeInlineEditor(commit = true) {
+  const input = $('inline-text-editor');
+  if (!input || input.hidden) return;
+  const fieldId = inlineEditingFieldId;
+  const nextVal = input.value;
+  inlineEditingFieldId = null;
+  input.hidden = true;
+  if (commit && fieldId) {
+    const field = template.fields.find(f => f.id === fieldId);
+    if (field && nextVal !== (field.defaultValue ?? '')) {
+      activeField = fieldId;
+      editField({ defaultValue: nextVal }, { refresh: true });
+    }
+  }
+}
+
+function openInlineEditor(field) {
+  const input = $('inline-text-editor');
+  const canvas = $('paper');
+  const rect = canvas.getBoundingClientRect();
+  if (!rect.width || !rect.height) return;
+  const scaleX = rect.width / template.width;
+  const scaleY = rect.height / template.height;
+  const box = fieldBounds(field);
+  inlineEditingFieldId = field.id;
+  input.value = field.defaultValue ?? '';
+  input.style.left = `${Math.max(0, box.left * scaleX)}px`;
+  input.style.top = `${Math.max(0, box.top * scaleY)}px`;
+  input.style.width = `${Math.max(48, box.width * scaleX)}px`;
+  input.style.height = `${Math.max(24, box.height * scaleY)}px`;
+  input.style.fontFamily = field.font === 'serif' ? 'Georgia, serif' : 'Arial, sans-serif';
+  input.style.fontSize = `${Math.max(11, field.size * scaleY)}px`;
+  input.style.fontWeight = field.weight === 'bold' ? '700' : '400';
+  input.style.fontStyle = field.italic ? 'italic' : 'normal';
+  input.style.textAlign = field.align || 'center';
+  input.style.color = field.color || '#18332d';
+  input.hidden = false;
+  input.focus();
+  input.select();
+}
+
+const inlineInputEl = $('inline-text-editor');
+inlineInputEl.addEventListener('keydown', event => {
+  if (event.key === 'Enter') {
+    event.preventDefault();
+    closeInlineEditor(true);
+  } else if (event.key === 'Escape') {
+    event.preventDefault();
+    closeInlineEditor(false);
+  }
+});
+inlineInputEl.addEventListener('blur', () => closeInlineEditor(true));
+
 $('paper').addEventListener('dblclick', event => {
   if (mode !== 'design') return;
   const { ptX, ptY, ptPerPx } = canvasPoint(event);
@@ -1134,6 +1444,10 @@ $('paper').addEventListener('dblclick', event => {
   activeField = hit.field.id;
   renderDesign();
   updatePreview();
+  if (!isBoxField(hit.field)) {
+    openInlineEditor(hit.field);
+    return;
+  }
   const valueInput = $('field-editor').querySelector('[data-field-value]') ?? $('field-editor').querySelector('input[type="text"]');
   if (valueInput) {
     valueInput.focus();
@@ -1157,11 +1471,21 @@ window.addEventListener('keydown', event => {
     redo();
     return;
   }
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'd' && !editingText && activeField) {
+    event.preventDefault();
+    duplicateActiveField();
+    return;
+  }
+  if ((event.key === 'Delete' || event.key === 'Backspace') && !editingText && activeField) {
+    event.preventDefault();
+    removeActiveField();
+    return;
+  }
   if (editingText || !activeField) return;
   const field = template.fields.find(f => f.id === activeField);
   if (!field) return;
   const step = event.shiftKey ? 10 : 1;
-  const maxY = field.kind === 'image' ? template.height - (field.height ?? 120) : template.height;
+  const maxY = isBoxField(field) ? template.height - (field.height ?? 120) : template.height;
   if (event.key === 'ArrowLeft') {
     event.preventDefault();
     editField({ x: Math.max(0, Math.round(field.x - step)) }, { refresh: true });
@@ -1185,24 +1509,24 @@ $('tb-center-h').addEventListener('click', () => {
 $('tb-center-v').addEventListener('click', () => {
   const f = template.fields.find(item => item.id === activeField);
   if (!f) return;
-  const ny = f.kind === 'image' ? Math.round((template.height - (f.height ?? 120)) / 2) : Math.round(template.height / 2);
+  const ny = isBoxField(f) ? Math.round((template.height - (f.height ?? 120)) / 2) : Math.round(template.height / 2);
   editField({ y: Math.max(0, ny) }, { refresh: true });
 });
 $('tb-size-down').addEventListener('click', () => {
   const f = template.fields.find(item => item.id === activeField);
-  if (f && f.kind !== 'image') editField({ size: Math.max(4, Math.round(f.size - 2)) }, { refresh: true });
+  if (f && !isBoxField(f)) editField({ size: Math.max(4, Math.round(f.size - 2)) }, { refresh: true });
 });
 $('tb-size-up').addEventListener('click', () => {
   const f = template.fields.find(item => item.id === activeField);
-  if (f && f.kind !== 'image') editField({ size: Math.min(240, Math.round(f.size + 2)) }, { refresh: true });
+  if (f && !isBoxField(f)) editField({ size: Math.min(240, Math.round(f.size + 2)) }, { refresh: true });
 });
 $('tb-bold').addEventListener('click', () => {
   const f = template.fields.find(item => item.id === activeField);
-  if (f && f.kind !== 'image') editField({ weight: f.weight === 'bold' ? undefined : 'bold' }, { refresh: true });
+  if (f && !isBoxField(f)) editField({ weight: f.weight === 'bold' ? undefined : 'bold' }, { refresh: true });
 });
 $('tb-italic').addEventListener('click', () => {
   const f = template.fields.find(item => item.id === activeField);
-  if (f && f.kind !== 'image') editField({ italic: f.italic ? undefined : true }, { refresh: true });
+  if (f && !isBoxField(f)) editField({ italic: f.italic ? undefined : true }, { refresh: true });
 });
 $('tb-layer-up').addEventListener('click', () => moveFieldLayer(1));
 $('tb-layer-down').addEventListener('click', () => moveFieldLayer(-1));
@@ -1212,6 +1536,44 @@ $('design-sample-toggle').addEventListener('click', () => {
   designSample = !designSample;
   syncCanvasToolbar();
   updatePreview();
+});
+$('magic-convert-btn').addEventListener('click', magicConvertAll);
+$('scan-text-btn').addEventListener('click', async () => {
+  if (!template.background || scanningText) return;
+  if (scanOverlayActive) {
+    scanOverlayActive = false;
+    hoveredBlock = null;
+    syncCanvasToolbar();
+    updatePreview();
+    return;
+  }
+  if (detectedBlocks.length) {
+    scanOverlayActive = true;
+    syncCanvasToolbar();
+    updatePreview();
+    return;
+  }
+  scanningText = true;
+  $('scan-text-btn').textContent = 'Scanning…';
+  syncCanvasToolbar();
+  try {
+    const blocks = await scanTemplateImage(template, pct => {
+      $('scan-text-btn').textContent = `Scanning… ${Math.round(pct * 100)}%`;
+    });
+    detectedBlocks = blocks;
+    scanOverlayActive = blocks.length > 0;
+    if (blocks.length) {
+      notice(`Found ${blocks.length} clickable text lines. Click any text to edit it.`);
+    } else {
+      notice('No readable text detected on this image.');
+    }
+  } catch (error) {
+    notice(error.message, true);
+  } finally {
+    scanningText = false;
+    syncCanvasToolbar();
+    updatePreview();
+  }
 });
 
 for (const btn of document.querySelectorAll('[data-zoom]')) {
@@ -1328,7 +1690,7 @@ $('new-template').addEventListener('click', () => addTemplate(newTemplate()));
 $('paste').addEventListener('input', updateGenerated);
 for (const button of document.querySelectorAll('[data-input]')) button.addEventListener('click', () => showInput(button.dataset.input));
 $('sample').addEventListener('click', () => {
-  const editableFields = template.fields.filter(field => !field.fixed && field.kind !== 'image');
+  const editableFields = template.fields.filter(field => !field.fixed && field.kind !== 'image' && field.kind !== 'shape');
   if (editableFields.length <= 1) {
     $('paste').value = 'Avery Morgan\nJamie Rivera\nRiley Chen';
   } else {
@@ -1416,14 +1778,19 @@ $('title').addEventListener('change', () => {
 function addField(kind) {
   const { width, height } = template;
   const isImage = kind === 'image';
+  const isQr = kind === 'qr';
+  const isShape = kind === 'shape';
   const fixed = kind === 'fixed';
+  const qrSize = Math.round(Math.max(48, Math.min(110, Math.min(width, height) * 0.22)));
   const field = newField({
-    label: isImage ? 'Photo' : fixed ? 'Fixed text' : template.fields.some(item => !item.fixed && item.kind !== 'image') ? `Field ${template.fields.length + 1}` : 'Name',
-    x: isImage ? Math.round(width * 0.08) : Math.round(width * .15),
-    y: isImage ? Math.round(height * 0.3) : Math.round(height * .5),
-    width: isImage ? Math.round(Math.min(120, width * 0.18)) : Math.round(width * .7),
+    label: isImage ? 'Photo' : isQr ? 'QR Code' : isShape ? 'Shape' : fixed ? 'Fixed text' : template.fields.some(item => !item.fixed && !isBoxField(item)) ? `Field ${template.fields.length + 1}` : 'Name',
+    x: isImage ? Math.round(width * 0.08) : isQr ? Math.round(width * 0.72) : isShape ? Math.round(width * 0.1) : Math.round(width * .15),
+    y: isImage ? Math.round(height * 0.3) : isQr ? Math.round(height * 0.65) : isShape ? Math.round(height * 0.15) : Math.round(height * .5),
+    width: isImage ? Math.round(Math.min(120, width * 0.18)) : isQr ? qrSize : isShape ? Math.round(width * 0.35) : Math.round(width * .7),
     size: Math.round(Math.max(4, Math.min(42, height * .07))),
     ...(isImage ? { kind: 'image', height: Math.round(Math.min(150, height * 0.25)), required: false } : {}),
+    ...(isQr ? { kind: 'qr', height: qrSize, required: false, defaultValue: 'https://paperbatch.app' } : {}),
+    ...(isShape ? { kind: 'shape', shape: 'rect', height: Math.round(Math.min(90, height * 0.15)), required: false } : {}),
     ...(fixed ? { fixed: true, required: false, defaultValue: 'Your text' } : {}),
   });
   activeField = field.id;
@@ -1434,6 +1801,8 @@ function addField(kind) {
 $('add-field').addEventListener('click', () => addField('field'));
 $('add-text').addEventListener('click', () => addField('fixed'));
 $('add-photo').addEventListener('click', () => addField('image'));
+$('add-qr').addEventListener('click', () => addField('qr'));
+$('add-shape').addEventListener('click', () => addField('shape'));
 
 $('share').addEventListener('click', () => {
   $('share-status').textContent = '';
