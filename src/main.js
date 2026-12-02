@@ -406,8 +406,9 @@ function applyBatchAdjustments(baseRows) {
 
 function renderBatchTools() {
   const container = $('batch-tools');
-  const editableFields = template.fields.filter(f => !f.fixed && f.kind !== 'image' && f.kind !== 'shape');
-  const photoField = template.fields.find(f => f.kind === 'image' && !f.fixed);
+  const allVariable = template.fields.filter(f => !f.fixed && f.kind !== 'shape');
+  const editableFields = allVariable.filter(f => f.kind !== 'image');
+  const photoField = allVariable.find(f => f.kind === 'image');
   const shouldShow = source !== 'single';
   if (!shouldShow) {
     container.hidden = true;
@@ -415,14 +416,33 @@ function renderBatchTools() {
     return;
   }
   const extraFields = editableFields.slice(1);
-  const key = JSON.stringify([template.id, source, extraFields.map(f => [f.id, f.label]), Boolean(photoField), batchPhotoFiles.length]);
+  const key = JSON.stringify([template.id, source, allVariable.map(f => [f.id, f.label]), batchPhotoFiles.length]);
   container.hidden = false;
   if (key === batchToolsKey) return;
   batchToolsKey = key;
 
   const heading = document.createElement('h3');
-  heading.textContent = 'Batch defaults & photos';
-  const items = extraFields.map(field => {
+  heading.textContent = 'Fields & batch photos';
+  const pillList = document.createElement('div');
+  pillList.className = 'field-list';
+  for (const field of allVariable) {
+    const pill = document.createElement('button');
+    pill.type = 'button';
+    const badge = document.createElement('span');
+    badge.className = 'field-badge';
+    badge.textContent = field.kind === 'image' ? 'IMG' : field.kind === 'qr' ? 'QR' : 'TXT';
+    const label = document.createElement('span');
+    label.textContent = field.label;
+    pill.append(badge, label);
+    pill.title = `Click to highlight ${field.label} on the preview`;
+    pill.addEventListener('click', () => {
+      focusedGenerateField = focusedGenerateField === field.id ? null : field.id;
+      updatePreview();
+    });
+    pillList.append(pill);
+  }
+  const items = allVariable.length ? [pillList] : [];
+  items.push(...extraFields.map(field => {
     if (isSequenceField(field)) {
       const row = document.createElement('div');
       row.className = 'batch-row';
@@ -472,7 +492,7 @@ function renderBatchTools() {
       },
       { placeholder: field.defaultValue || 'Apply to all rows', maxLength: 500 }
     );
-  });
+  }));
 
   const photoRow = document.createElement('div');
   photoRow.className = 'batch-row';
@@ -1017,6 +1037,73 @@ async function enableClickToEditOverlay() {
         const scanBtn = $('scan-text-btn');
         if (scanBtn) scanBtn.textContent = `Scanning… ${Math.round(pct * 100)}%`;
       });
+
+    if (blocks.length && template.fields.length === 0) {
+      const existingLabels = [];
+      const classified = blocks.map(block => {
+        const info = classifyDetectedBlock(block, template.width, template.height, existingLabels);
+        existingLabels.push(info.label);
+        return { block, info };
+      });
+      let dynamicItems = classified.filter(item => !item.info.fixed).slice(0, 8);
+      if (!dynamicItems.length) {
+        const middle = classified
+          .filter(item => item.block.top > template.height * 0.2 && item.block.top < template.height * 0.8)
+          .sort((a, b) => b.block.size - a.block.size)[0] || classified[0];
+        if (middle) {
+          middle.info = { ...middle.info, fixed: false, label: 'Name' };
+          dynamicItems = [middle];
+        }
+      }
+
+      if (dynamicItems.length) {
+        const targetBlocks = dynamicItems.map(item => item.block);
+        const { backgroundDataUrl, colors } = await eraseTextRegions(
+          template.background.data,
+          template.width,
+          template.height,
+          targetBlocks,
+        );
+        const convertedFields = dynamicItems.map(({ block, info }, index) => {
+          const padX = Math.max(12, block.width * 0.16);
+          const x = Math.max(0, Math.min(Math.floor(template.width - 2), Math.floor(block.left - padX * 0.5)));
+          const width = Math.max(1, Math.min(Math.floor(template.width - x), Math.max(40, Math.round(block.width + padX))));
+          const y = Math.max(0, Math.min(Math.floor(template.height), Math.round(block.top + block.height / 2)));
+          return newField({
+            label: String(info.label || 'Field').slice(0, 100),
+            x,
+            y,
+            width,
+            size: Math.max(6, Math.min(200, Math.round(block.size))),
+            color: colors[index] || block.color || '#18332d',
+            align: info.align,
+            font: block.font === 'serif' ? 'serif' : 'sans',
+            weight: block.bold ? 'bold' : undefined,
+            italic: block.italic ? true : undefined,
+            required: false,
+            defaultValue: String(block.text ?? '').slice(0, 1000),
+          });
+        });
+
+        const convertedSet = new Set(targetBlocks.map(b => b.id));
+        detectedBlocks = blocks.filter(b => !convertedSet.has(b.id));
+        scanOverlayActive = false;
+        activeField = convertedFields[0]?.id ?? null;
+
+        saveTemplate({
+          ...template,
+          background: { type: 'image/jpeg', data: backgroundDataUrl },
+          fields: convertedFields,
+        });
+        renderDesign();
+        renderSingle();
+        updateGenerated();
+        const namesList = convertedFields.map(f => f.label).join(', ');
+        notice(`Ready! Auto-detected editable fields: ${namesList}. Switch to Generate or click Pick text to add more.`);
+        return;
+      }
+    }
+
     detectedBlocks = blocks;
     scanOverlayActive = blocks.length > 0;
     if (blocks.length) {
