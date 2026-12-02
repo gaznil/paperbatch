@@ -86,4 +86,23 @@ test('classifyDetectedBlock separates dynamic placeholders/dates/names from stat
   const token = classifyDetectedBlock({ text: '{{Student Email}}', left: 120, width: 160, top: 340, size: 14 }, 792, 612);
   assert.equal(token.fixed, false);
   assert.equal(token.label, 'Student Email');
+
+  const capsName = classifyDetectedBlock({ text: 'ACU. PR. RAMSEENA. K', left: 190, width: 200, top: 245, size: 14 }, 842, 595);
+  assert.equal(capsName.fixed, false);
+  assert.equal(capsName.label, 'Name');
+
+  const monthYear = classifyDetectedBlock({ text: 'APRIL 2026', left: 260, width: 90, top: 455, size: 10 }, 842, 595);
+  assert.equal(monthYear.fixed, false);
+  assert.equal(monthYear.label, 'Date');
+
+  const ddMonthYear = classifyDetectedBlock({ text: '11 APRIL 2026', left: 420, width: 100, top: 455, size: 10 }, 842, 595);
+  assert.equal(ddMonthYear.fixed, false);
+  assert.equal(ddMonthYear.label, 'Date');
+
+  const certId = classifyDetectedBlock({ text: 'MTC-HJM-2026-001', left: 110, width: 120, top: 455, size: 10 }, 842, 595);
+  assert.equal(certId.fixed, false);
+  assert.equal(certId.label, 'Certificate No.');
+
+  const title = classifyDetectedBlock({ text: 'CERTIFICATE OF PROFESSIONAL TRAINING', left: 180, width: 460, top: 150, size: 22 }, 842, 595);
+  assert.equal(title.fixed, true);
 });

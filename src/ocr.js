@@ -482,8 +482,11 @@ export function classifyDetectedBlock(block, templateWidth, templateHeight, exis
     return { fixed: false, label: uniqueLabel('Field'), align: guessAlign(block, templateWidth) };
   }
 
-  // Date patterns
-  if (/\b\d{1,2}[\/\-.]\d{1,2}[\/\-.]\d{2,4}\b|\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+\d{1,2},?\s+\d{2,4}\b/i.test(raw)) {
+  // Date patterns: DD/MM/YYYY, DD MONTH YYYY, MONTH DD YYYY, or MONTH YYYY
+  if (
+    /\b\d{1,2}[\/\-.]\d{1,2}[\/\-.]\d{2,4}\b/i.test(raw) ||
+    /\b(?:\d{1,2}\s+)?(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*(?:\s+\d{1,2},?)?\s+\d{2,4}\b/i.test(raw)
+  ) {
     return { fixed: false, label: uniqueLabel('Date'), align: guessAlign(block, templateWidth) };
   }
 
@@ -497,21 +500,24 @@ export function classifyDetectedBlock(block, templateWidth, templateHeight, exis
     return { fixed: false, label: uniqueLabel('Email'), align: guessAlign(block, templateWidth) };
   }
 
+  // Numeric + unit/status values (e.g. "10 SUPERVISED", "24 HOURS")
+  if (/^\d{1,4}\s+[A-Za-z]{3,20}$/.test(raw)) {
+    return { fixed: false, label: uniqueLabel('Value'), align: guessAlign(block, templateWidth) };
+  }
+
   // Known static headings / boilerplate phrases
-  const isAllCapsHeading = raw.length >= 4 && raw === raw.toUpperCase() && /[A-Z]/.test(raw);
-  const isBoilerplate = /\b(certificate|completion|awarded|presented|achievement|appreciation|recognition|diploma|this is to certify|in witness|signature|director|instructor|date|authorized)\b/i.test(raw);
-  if (isBoilerplate || (isAllCapsHeading && block.size < 22)) {
+  const isBoilerplate = /\b(certificate|completion|professional training|authority|official|health care|seal|awarded|presented|achievement|appreciation|recognition|diploma|this is to certify|has successfully|programme|components|demonstrated|in witness|signature|director|instructor|authorized|signatory|reg\.?\s*no|license|practice|dr\.)\b/i.test(raw);
+  if (isBoilerplate || (block.top < templateHeight * 0.24 && raw.length >= 4 && raw === raw.toUpperCase())) {
     return { fixed: true, label: uniqueLabel(raw.slice(0, 40)), align: guessAlign(block, templateWidth) };
   }
 
-  // Prominent centered name-like line near middle of page
-  const centerX = block.left + block.width / 2;
-  const nearCenterX = Math.abs(centerX - templateWidth / 2) < templateWidth * 0.16;
-  const inMiddleBand = block.top > templateHeight * 0.25 && block.top < templateHeight * 0.72;
+  // Non-boilerplate lines in the main content area (names, titles/roles, custom values)
+  const inMainBand = block.top >= templateHeight * 0.24 && block.top <= templateHeight * 0.72;
   const words = raw.split(/\s+/);
-  const looksLikePersonName = words.length >= 2 && words.length <= 4 && words.every(w => /^[A-Z][a-zA-Z.'-]+$/.test(w));
-  if ((looksLikePersonName && nearCenterX && inMiddleBand) || (block.size >= 24 && nearCenterX && !isBoilerplate)) {
-    return { fixed: false, label: uniqueLabel('Name'), align: guessAlign(block, templateWidth) };
+  const looksLikePersonName = words.length >= 2 && words.length <= 5 && words.every(w => /^[A-Za-z][A-Za-z.'-]*$/.test(w));
+  if (inMainBand && (looksLikePersonName || block.size >= 14)) {
+    const labelBase = !used.has('name') ? 'Name' : !used.has('role') ? 'Role' : 'Field';
+    return { fixed: false, label: uniqueLabel(labelBase), align: guessAlign(block, templateWidth) };
   }
 
   return { fixed: true, label: uniqueLabel(raw.slice(0, 40) || 'Text'), align: guessAlign(block, templateWidth) };
