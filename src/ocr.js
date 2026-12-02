@@ -201,21 +201,19 @@ export async function scanTemplateImage(template, onProgress = () => {}) {
       hcCanvas.height = 1;
     }
     const blocks = [];
-    for (const line of rawLines) {
-      const text = String(line.text ?? '').replace(/\s+/g, ' ').trim();
-      const bbox = line.bbox;
-      if (!text || text.length < 1 || !bbox) continue;
-      if (typeof line.confidence === 'number' && line.confidence < 18) continue;
+    const pushSegment = (text, bbox) => {
+      const clean = String(text ?? '').replace(/\s+/g, ' ').trim();
+      if (!clean || !bbox) return;
       const left = Math.max(0, bbox.x0 / scale);
       const top = Math.max(0, bbox.y0 / scale);
       const width = Math.max(8, Math.min(template.width - left, (bbox.x1 - bbox.x0) / scale));
       const height = Math.max(6, (bbox.y1 - bbox.y0) / scale);
-      if (height > template.height * 0.25 && text.length < 8) continue;
+      if (height > template.height * 0.25 && clean.length < 8) return;
       const { color } = sampleInkAndBg(ctx, canvas.width, canvas.height, bbox.x0, bbox.y0, bbox.x1 - bbox.x0, bbox.y1 - bbox.y0);
       const size = Math.max(7, Math.min(180, Math.round(height * 0.78)));
       blocks.push({
         id: `ocr-${blocks.length + 1}`,
-        text,
+        text: clean,
         left,
         top,
         width,
@@ -226,6 +224,39 @@ export async function scanTemplateImage(template, onProgress = () => {}) {
         bold: height >= 18,
         italic: false,
       });
+    };
+
+    for (const line of rawLines) {
+      const text = String(line.text ?? '').replace(/\s+/g, ' ').trim();
+      const bbox = line.bbox;
+      if (!text || text.length < 1 || !bbox) continue;
+      if (typeof line.confidence === 'number' && line.confidence < 18) continue;
+
+      const words = Array.isArray(line.words) ? line.words.filter(w => String(w.text ?? '').trim() && w.bbox) : [];
+      if (words.length > 1) {
+        const lineHeight = Math.max(8, bbox.y1 - bbox.y0);
+        const gapLimit = Math.max(14, lineHeight * 1.45);
+        let segWords = [words[0]];
+        let segBox = { ...words[0].bbox };
+        for (let i = 1; i < words.length; i++) {
+          const w = words[i];
+          const gap = w.bbox.x0 - segBox.x1;
+          if (gap > gapLimit) {
+            pushSegment(segWords.map(sw => sw.text.trim()).join(' '), segBox);
+            segWords = [w];
+            segBox = { ...w.bbox };
+          } else {
+            segWords.push(w);
+            segBox.x0 = Math.min(segBox.x0, w.bbox.x0);
+            segBox.y0 = Math.min(segBox.y0, w.bbox.y0);
+            segBox.x1 = Math.max(segBox.x1, w.bbox.x1);
+            segBox.y1 = Math.max(segBox.y1, w.bbox.y1);
+          }
+        }
+        pushSegment(segWords.map(sw => sw.text.trim()).join(' '), segBox);
+      } else {
+        pushSegment(text, bbox);
+      }
     }
     cacheDetectedBlocks(template.background.data, blocks);
     return blocks;
@@ -480,7 +511,7 @@ export function classifyDetectedBlock(block, templateWidth, templateHeight, exis
   const words = raw.split(/\s+/);
   const looksLikePersonName = words.length >= 2 && words.length <= 4 && words.every(w => /^[A-Z][a-zA-Z.'-]+$/.test(w));
   if ((looksLikePersonName && nearCenterX && inMiddleBand) || (block.size >= 24 && nearCenterX && !isBoilerplate)) {
-    return { fixed: false, label: uniqueLabel('Name'), align: 'center' };
+    return { fixed: false, label: uniqueLabel('Name'), align: guessAlign(block, templateWidth) };
   }
 
   return { fixed: true, label: uniqueLabel(raw.slice(0, 40) || 'Text'), align: guessAlign(block, templateWidth) };
@@ -488,7 +519,8 @@ export function classifyDetectedBlock(block, templateWidth, templateHeight, exis
 
 function guessAlign(block, templateWidth) {
   const centerX = block.left + block.width / 2;
-  if (Math.abs(centerX - templateWidth / 2) < templateWidth * 0.12) return 'center';
-  if (block.left > templateWidth * 0.62) return 'right';
+  if (block.width < templateWidth * 0.55 && Math.abs(centerX - templateWidth / 2) < templateWidth * 0.08) {
+    return 'center';
+  }
   return 'left';
 }

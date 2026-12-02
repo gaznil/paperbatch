@@ -385,10 +385,9 @@ function paintFields(context, template, record, { guides = false, selected = nul
     for (const block of detectedBlocks) {
       const isHot = hoveredBlock === block.id;
       context.save();
-      context.fillStyle = isHot ? 'rgba(20, 120, 155, 0.16)' : 'rgba(20, 120, 155, 0.06)';
-      context.strokeStyle = isHot ? '#0e7490' : 'rgba(14, 116, 144, 0.55)';
-      context.lineWidth = isHot ? 1.4 : 0.85;
-      context.setLineDash(isHot ? [] : [3, 2]);
+      context.fillStyle = isHot ? 'rgba(14, 116, 144, 0.18)' : 'rgba(14, 116, 144, 0.04)';
+      context.strokeStyle = isHot ? '#0e7490' : 'rgba(14, 116, 144, 0.25)';
+      context.lineWidth = isHot ? 1.5 : 0.7;
       context.fillRect(block.left, block.top, block.width, block.height);
       context.strokeRect(block.left, block.top, block.width, block.height);
       context.restore();
@@ -427,11 +426,10 @@ function paintFields(context, template, record, { guides = false, selected = nul
 
     if (field.kind === 'shape') {
       paintShape(context, field);
-      if (guides) {
+      if (guides && (isSelected || isHovered)) {
         context.save();
-        context.strokeStyle = isSelected ? '#144d3b' : isHovered ? '#2d7a60' : 'rgba(140, 154, 142, 0.5)';
-        context.lineWidth = isSelected ? 1.4 : isHovered ? 1.1 : 0.7;
-        context.setLineDash(isSelected || isHovered ? [] : [4, 3]);
+        context.strokeStyle = isSelected ? '#144d3b' : '#2d7a60';
+        context.lineWidth = isSelected ? 1.4 : 1.1;
         context.strokeRect(box.left, box.top, box.width, box.height);
         context.restore();
       }
@@ -457,7 +455,7 @@ function paintFields(context, template, record, { guides = false, selected = nul
         context.fillText(field.kind === 'qr' ? 'QR' : field.label, box.left + box.width / 2, box.top + box.height / 2, box.width - 8);
         context.restore();
       }
-      if (guides) {
+      if (guides && (isSelected || isHovered || !img)) {
         context.save();
         context.strokeStyle = isSelected ? '#144d3b' : isHovered ? '#2d7a60' : '#8c9a8e';
         context.lineWidth = isSelected ? 1.5 : isHovered ? 1.2 : 0.9;
@@ -469,7 +467,7 @@ function paintFields(context, template, record, { guides = false, selected = nul
     }
 
     const value = textFor(field, record);
-    if (guides) {
+    if (guides && (isSelected || isHovered || !value)) {
       context.save();
       if (isSelected || isHovered) {
         context.fillStyle = isSelected ? 'rgba(20, 77, 59, 0.05)' : 'rgba(20, 77, 59, 0.025)';

@@ -973,6 +973,33 @@ $('batch-photos-input').addEventListener('change', async event => {
   }
 });
 
+async function enableClickToEditOverlay() {
+  if (!template.background?.data || scanningText) return;
+  scanningText = true;
+  syncCanvasToolbar();
+  try {
+    const blocks = detectedBlocks.length
+      ? detectedBlocks
+      : await scanTemplateImage(template, pct => {
+        const scanBtn = $('scan-text-btn');
+        if (scanBtn) scanBtn.textContent = `Scanning… ${Math.round(pct * 100)}%`;
+      });
+    detectedBlocks = blocks;
+    scanOverlayActive = blocks.length > 0;
+    if (blocks.length) {
+      notice(`Found ${blocks.length} text regions. Click any text on the page to edit it, or click Magic Convert.`);
+    } else {
+      notice('Document ready. Click Magic Convert or Pick text to detect text.');
+    }
+  } catch (error) {
+    notice(error?.message || 'Could not scan document text.', true);
+  } finally {
+    scanningText = false;
+    syncCanvasToolbar();
+    updatePreview();
+  }
+}
+
 async function handleArtworkFile(file) {
   if (!file) return;
   if (file.size > maxFile) throw new Error('This file is too large. Use a smaller file.');
@@ -998,7 +1025,7 @@ async function handleArtworkFile(file) {
   scanOverlayActive = false;
   renderDesign();
   updatePreview();
-  await magicConvertAll();
+  await enableClickToEditOverlay();
 }
 
 async function handleImageToTemplate(file) {
@@ -1012,7 +1039,7 @@ async function handleImageToTemplate(file) {
     fields: [],
   });
   addTemplate(starter, 'design');
-  await magicConvertAll();
+  await enableClickToEditOverlay();
 }
 
 async function handleSpreadsheetFile(file) {
