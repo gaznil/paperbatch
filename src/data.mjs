@@ -47,8 +47,12 @@ function findPrimaryTextField(fields) {
 function matchCasualField(rawKey, fields) {
   const key = normalizeHeader(rawKey);
   if (!key) return null;
-  const textFields = fields.filter(f => f.kind !== 'image');
-  const exact = textFields.find(f => normalizeHeader(f.label) === key);
+  const singular = key.replace(/s$/, '');
+  const textFields = fields.filter(f => f.kind !== 'image' && f.kind !== 'shape');
+  const exact = textFields.find(f => {
+    const label = normalizeHeader(f.label);
+    return label === key || label === singular || label.replace(/s$/, '') === singular;
+  });
   if (exact) return exact;
   if (nameHeaders.has(key)) return findPrimaryTextField(textFields);
   if (dateHeaders.has(key)) {
@@ -59,7 +63,7 @@ function matchCasualField(rawKey, fields) {
   }
   return textFields.find(f => {
     const label = normalizeHeader(f.label);
-    return label.includes(key) || key.includes(label);
+    return label.includes(key) || key.includes(label) || (singular.length >= 3 && label.includes(singular));
   }) ?? null;
 }
 
@@ -82,6 +86,7 @@ function parseCasualLines(text, fields) {
 
   const primary = findPrimaryTextField(textFields);
   let names = [];
+  const fieldLists = new Map();
   const shared = Object.create(null);
   let sequenceField = null;
   let sequenceSeed = '';
@@ -115,6 +120,15 @@ function parseCasualLines(text, fields) {
 
     if (!target) continue;
 
+    if (/[,;]/.test(val)) {
+      const items = val.split(/[,;]+/).map(s => s.trim()).filter(Boolean);
+      if (items.length) {
+        const existing = fieldLists.get(target.id) ?? [];
+        fieldLists.set(target.id, [...existing, ...items]);
+        continue;
+      }
+    }
+
     if (isSequenceField(target)) {
       if (looksLikeOrderInstruction(val)) {
         sequenceField = target;
@@ -131,11 +145,18 @@ function parseCasualLines(text, fields) {
     }
   }
 
-  if (!names.length) return null;
+  const maxListLen = Math.max(names.length, ...Array.from(fieldLists.values(), arr => arr.length), 0);
+  if (!maxListLen) return null;
 
-  const records = names.map((name, index) => {
-    const row = { ...shared, [primary.id]: name };
-    if (sequenceField) {
+  const records = Array.from({ length: maxListLen }, (_, index) => {
+    const row = { ...shared };
+    if (primary && index < names.length) {
+      row[primary.id] = names[index];
+    }
+    for (const [fieldId, items] of fieldLists.entries()) {
+      if (index < items.length) row[fieldId] = items[index];
+    }
+    if (sequenceField && row[sequenceField.id] === undefined) {
       row[sequenceField.id] = incrementSequence(sequenceSeed, index);
     }
     return row;

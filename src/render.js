@@ -380,7 +380,7 @@ function drawBadgePill(context, box, template, text) {
   context.restore();
 }
 
-function paintFields(context, template, record, { guides = false, selected = null, hovered = null, snapLines = [], badgeText = '', images = null, detectedBlocks = [], hoveredBlock = null } = {}) {
+function paintFields(context, template, record, { guides = false, selected = null, hovered = null, highlightField = null, snapLines = [], badgeText = '', images = null, detectedBlocks = [], hoveredBlock = null } = {}) {
   if (guides && detectedBlocks.length) {
     for (const block of detectedBlocks) {
       const isHot = hoveredBlock === block.id;
@@ -455,11 +455,15 @@ function paintFields(context, template, record, { guides = false, selected = nul
         context.fillText(field.kind === 'qr' ? 'QR' : field.label, box.left + box.width / 2, box.top + box.height / 2, box.width - 8);
         context.restore();
       }
-      if (guides && (isSelected || isHovered || !img)) {
+      if ((guides && (isSelected || isHovered || !img)) || (!guides && highlightField === field.id)) {
         context.save();
-        context.strokeStyle = isSelected ? '#144d3b' : isHovered ? '#2d7a60' : '#8c9a8e';
-        context.lineWidth = isSelected ? 1.5 : isHovered ? 1.2 : 0.9;
-        context.setLineDash(isSelected || isHovered ? [] : [4, 3]);
+        if (!guides && highlightField === field.id) {
+          context.fillStyle = 'rgba(20, 77, 59, 0.1)';
+          context.fillRect(box.left, box.top, box.width, box.height);
+        }
+        context.strokeStyle = !guides ? '#144d3b' : isSelected ? '#144d3b' : isHovered ? '#2d7a60' : '#8c9a8e';
+        context.lineWidth = !guides ? 1.8 : isSelected ? 1.5 : isHovered ? 1.2 : 0.9;
+        context.setLineDash(!guides || isSelected || isHovered ? [] : [4, 3]);
         context.strokeRect(box.left, box.top, box.width, box.height);
         context.restore();
       }
@@ -467,15 +471,15 @@ function paintFields(context, template, record, { guides = false, selected = nul
     }
 
     const value = textFor(field, record);
-    if (guides && (isSelected || isHovered || !value)) {
+    if ((guides && (isSelected || isHovered || !value)) || (!guides && highlightField === field.id)) {
       context.save();
-      if (isSelected || isHovered) {
-        context.fillStyle = isSelected ? 'rgba(20, 77, 59, 0.05)' : 'rgba(20, 77, 59, 0.025)';
+      if (isSelected || isHovered || (!guides && highlightField === field.id)) {
+        context.fillStyle = isSelected || (!guides && highlightField === field.id) ? 'rgba(20, 77, 59, 0.1)' : 'rgba(20, 77, 59, 0.025)';
         context.fillRect(box.left, box.top, box.width, box.height);
       }
-      context.strokeStyle = isSelected ? '#144d3b' : isHovered ? '#2d7a60' : '#8c9a8e';
-      context.lineWidth = isSelected ? 1.4 : isHovered ? 1.15 : 0.85;
-      context.setLineDash(isSelected || isHovered ? [] : [4, 3]);
+      context.strokeStyle = !guides ? '#144d3b' : isSelected ? '#144d3b' : isHovered ? '#2d7a60' : '#8c9a8e';
+      context.lineWidth = !guides ? 1.8 : isSelected ? 1.4 : isHovered ? 1.15 : 0.85;
+      context.setLineDash(!guides || isSelected || isHovered ? [] : [4, 3]);
       context.strokeRect(box.left, box.top, box.width, box.height);
       context.restore();
     }

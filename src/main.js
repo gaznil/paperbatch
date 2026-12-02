@@ -48,6 +48,7 @@ let snapLines = [];
 let badgeText = '';
 let zoomMode = 'fit';
 let photoTarget = null;
+let focusedGenerateField = null;
 
 function notice(message, sticky = false) {
   $('status').textContent = message;
@@ -208,6 +209,7 @@ function clearInputs() {
   batchOverrides = Object.create(null);
   batchSeq = Object.create(null);
   batchPhotoFiles = [];
+  focusedGenerateField = null;
   batchToolsKey = '';
   $('paste').value = '';
   $('file-name').textContent = '';
@@ -303,22 +305,31 @@ function renderSingle() {
   const container = $('data-single');
   container.replaceChildren(...editableFields.map(field => {
     if (field.kind === 'image') {
-      return photoControl(
+      const ctrl = photoControl(
         field.label + (field.required && !field.defaultValue ? ' *' : ''),
         single[field.id] || '',
-        () => pickPhotoFor(dataUrl => {
-          single[field.id] = dataUrl;
-          renderSingle();
-          updateGenerated();
-        }),
+        () => {
+          focusedGenerateField = field.id;
+          updatePreview();
+          pickPhotoFor(dataUrl => {
+            single[field.id] = dataUrl;
+            renderSingle();
+            updateGenerated();
+          });
+        },
         () => {
           delete single[field.id];
           renderSingle();
           updateGenerated();
         },
       );
+      ctrl.addEventListener('focusin', () => { focusedGenerateField = field.id; updatePreview(); });
+      ctrl.addEventListener('focusout', () => {
+        if (focusedGenerateField === field.id) { focusedGenerateField = null; updatePreview(); }
+      });
+      return ctrl;
     }
-    return control(
+    const ctrl = control(
       field.label + (field.required && !field.defaultValue ? ' *' : ''), 'text', single[field.id] ?? '',
       value => {
         single[field.id] = value;
@@ -326,6 +337,12 @@ function renderSingle() {
       },
       { placeholder: field.defaultValue || `Enter ${field.label.toLowerCase()}`, maxLength: 1000 }
     );
+    const input = ctrl.querySelector('input');
+    input.addEventListener('focus', () => { focusedGenerateField = field.id; updatePreview(); });
+    input.addEventListener('blur', () => {
+      if (focusedGenerateField === field.id) { focusedGenerateField = null; updatePreview(); }
+    });
+    return ctrl;
   }));
   if (!editableFields.length) container.textContent = 'This template has no variable fields.';
 }
@@ -391,7 +408,7 @@ function renderBatchTools() {
   const container = $('batch-tools');
   const editableFields = template.fields.filter(f => !f.fixed && f.kind !== 'image' && f.kind !== 'shape');
   const photoField = template.fields.find(f => f.kind === 'image' && !f.fixed);
-  const shouldShow = source !== 'single' && rawRecords.length >= 1 && (editableFields.length > 1 || Boolean(photoField));
+  const shouldShow = source !== 'single';
   if (!shouldShow) {
     container.hidden = true;
     batchToolsKey = '';
@@ -457,41 +474,56 @@ function renderBatchTools() {
     );
   });
 
-  if (photoField) {
-    const photoRow = document.createElement('div');
-    photoRow.className = 'batch-row';
-    const lbl = document.createElement('label');
-    lbl.textContent = `${photoField.label} (batch images)`;
-    const controls = document.createElement('div');
-    controls.className = 'photo-btns';
-    const uploadBtn = document.createElement('button');
-    uploadBtn.type = 'button';
-    uploadBtn.className = 'button';
-    uploadBtn.textContent = batchPhotoFiles.length
-      ? `${batchPhotoFiles.length} photo${batchPhotoFiles.length === 1 ? '' : 's'} matched`
-      : 'Upload batch photos';
-    uploadBtn.addEventListener('click', () => $('batch-photos-input').click());
-    controls.append(uploadBtn);
-    if (batchPhotoFiles.length) {
-      const clearBtn = document.createElement('button');
-      clearBtn.type = 'button';
-      clearBtn.className = 'text-button';
-      clearBtn.textContent = 'Clear';
-      clearBtn.addEventListener('click', () => {
-        batchPhotoFiles = [];
-        records = applyBatchAdjustments(rawRecords);
-        renderBatchTools();
-        refreshOutput();
-        updatePreview();
+  const photoRow = document.createElement('div');
+  photoRow.className = 'batch-row';
+  const lbl = document.createElement('label');
+  lbl.textContent = photoField ? `${photoField.label} (batch images)` : 'Batch photos (optional)';
+  const controls = document.createElement('div');
+  controls.className = 'photo-btns';
+  const uploadBtn = document.createElement('button');
+  uploadBtn.type = 'button';
+  uploadBtn.className = 'button';
+  uploadBtn.textContent = batchPhotoFiles.length
+    ? `${batchPhotoFiles.length} photo${batchPhotoFiles.length === 1 ? '' : 's'} matched`
+    : 'Upload batch photos';
+  uploadBtn.addEventListener('click', () => {
+    if (!template.fields.some(f => f.kind === 'image' && !f.fixed) && template.fields.length < 100) {
+      const { width, height } = template;
+      const autoPhoto = newField({
+        kind: 'image',
+        label: 'Photo',
+        x: Math.round(width * 0.08),
+        y: Math.round(height * 0.3),
+        width: Math.round(Math.min(120, width * 0.18)),
+        height: Math.round(Math.min(150, height * 0.25)),
+        required: false,
       });
-      controls.append(clearBtn);
+      saveTemplate({ ...template, fields: [...template.fields, autoPhoto] });
+      renderDesign();
+      renderSingle();
     }
-    const hint = document.createElement('small');
-    hint.className = 'muted';
-    hint.textContent = 'Auto-matches by name or 1, 2, 3 order.';
-    photoRow.append(lbl, controls, hint);
-    items.push(photoRow);
+    $('batch-photos-input').click();
+  });
+  controls.append(uploadBtn);
+  if (batchPhotoFiles.length) {
+    const clearBtn = document.createElement('button');
+    clearBtn.type = 'button';
+    clearBtn.className = 'text-button';
+    clearBtn.textContent = 'Clear';
+    clearBtn.addEventListener('click', () => {
+      batchPhotoFiles = [];
+      records = applyBatchAdjustments(rawRecords);
+      renderBatchTools();
+      refreshOutput();
+      updatePreview();
+    });
+    controls.append(clearBtn);
   }
+  const hint = document.createElement('small');
+  hint.className = 'muted';
+  hint.textContent = 'Auto-matches by name or 1, 2, 3 order.';
+  photoRow.append(lbl, controls, hint);
+  items.push(photoRow);
 
   container.replaceChildren(heading, ...items);
 }
@@ -607,6 +639,7 @@ function updatePreview() {
     guides: isDesign,
     selected: activeField,
     hovered: isDesign && !dragState ? hoveredField : null,
+    highlightField: !isDesign ? focusedGenerateField : null,
     snapLines: isDesign ? snapLines : [],
     badgeText: isDesign ? badgeText : '',
     detectedBlocks: isDesign && scanOverlayActive ? detectedBlocks : [],
@@ -1890,6 +1923,18 @@ $('add-text')?.addEventListener('click', () => addField('fixed'));
 $('add-photo')?.addEventListener('click', () => addField('image'));
 $('add-qr')?.addEventListener('click', () => addField('qr'));
 $('add-shape')?.addEventListener('click', () => addField('shape'));
+$('gen-add-field')?.addEventListener('click', () => {
+  addField('field');
+  focusedGenerateField = activeField;
+  renderSingle();
+  updateGenerated();
+});
+$('gen-add-photo')?.addEventListener('click', () => {
+  addField('image');
+  focusedGenerateField = activeField;
+  renderSingle();
+  updateGenerated();
+});
 
 $('share').addEventListener('click', () => {
   $('share-status').textContent = '';

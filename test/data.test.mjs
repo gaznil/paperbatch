@@ -129,3 +129,22 @@ test('matchBatchPhotos matches by name, explicit number, and natural file order'
   const matched = matchBatchPhotos(files, rows, 'name');
   assert.deepEqual(matched, [2, 1, 3, 0]);
 });
+
+test('parsePasted zips multi-field raw lists like names, token, and family name', () => {
+  const fields = [
+    { id: 'f-name', label: 'Name' },
+    { id: 'f-token', label: 'Token' },
+    { id: 'f-fam', label: 'Familyname' },
+  ];
+  const parsed = parsePasted(
+    'names: dafa, suhail, shokoor, dapi\ntoken: 34, 43, 544, 53\nfamily name: ber, noob, hotty, dop',
+    fields,
+  );
+  assert.equal(parsed.kind, 'records');
+  assert.deepEqual(parsed.records, [
+    { 'f-name': 'dafa', 'f-token': '34', 'f-fam': 'ber' },
+    { 'f-name': 'suhail', 'f-token': '43', 'f-fam': 'noob' },
+    { 'f-name': 'shokoor', 'f-token': '544', 'f-fam': 'hotty' },
+    { 'f-name': 'dapi', 'f-token': '53', 'f-fam': 'dop' },
+  ]);
+});

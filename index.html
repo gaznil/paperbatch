@@ -101,7 +101,13 @@
 
         <div class="bezel panel-bezel" id="panel-section">
           <section class="panel" id="generate-panel" aria-labelledby="generate-heading">
-            <h2 id="generate-heading">Add your data</h2>
+            <div class="panel-row fields-heading-clean">
+              <h2 id="generate-heading">Add your data</h2>
+              <div class="actions">
+                <button id="gen-add-photo" class="text-button" type="button">+ Photo</button>
+                <button id="gen-add-field" class="text-button" type="button">+ Field</button>
+              </div>
+            </div>
             <p class="muted">Fill in one copy or generate an entire batch.</p>
             <div class="input-tabs" aria-label="Data source">
               <button type="button" data-input="single" aria-pressed="true">Single entry</button>
@@ -166,6 +172,10 @@
             <div class="editor-section">
               <div class="panel-row fields-heading-clean">
                 <h3>Detected details</h3>
+                <div class="actions">
+                  <button id="add-photo" class="text-button" type="button">+ Photo</button>
+                  <button id="add-field" class="text-button" type="button">+ Field</button>
+                </div>
               </div>
               <div id="fields" class="field-list"></div>
             </div>
